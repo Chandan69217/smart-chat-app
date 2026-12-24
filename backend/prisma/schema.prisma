@@ -1,0 +1,331 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider          = "mysql"
+  url               = env("DATABASE_URL")
+  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
+}
+
+enum PresenceStatus {
+  ONLINE
+  AWAY
+  BUSY
+  OFFLINE
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  VIDEO
+  AUDIO
+  DOCUMENT
+  LOCATION
+  CONTACT_CARD
+  POLL
+  EVENT
+  STICKER
+  GIF
+}
+
+enum DeliveryStatus {
+  SENDING
+  SENT
+  DELIVERED
+  READ
+}
+
+enum CallDirection {
+  INCOMING
+  OUTGOING
+  MISSED
+}
+
+enum PrivacyVisibility {
+  EVERYONE
+  CONTACTS
+  NOBODY
+}
+
+enum NotificationType {
+  MESSAGE
+  GROUP_MESSAGE
+  CALL_MISSED
+  CALL_INCOMING
+  STATUS_REPLY
+  PROFILE_UPDATE
+  SYSTEM
+}
+
+model User {
+  id                     String            @id @default(cuid())
+  phone                  String            @unique
+  name                   String            @default("Candy User")
+  bio                    String            @default("Hey there! I am using Candy Messenger.")
+  avatarUrl              String?
+  pushToken              String?
+  status                 PresenceStatus    @default(ONLINE)
+  lastSeenAt             DateTime          @default(now())
+  otpCode                String?
+  otpExpiresAt           DateTime?
+
+  // Privacy & Settings
+  lastSeenVisibility     PrivacyVisibility @default(EVERYONE)
+  profilePhotoVisibility PrivacyVisibility @default(EVERYONE)
+  aboutVisibility        PrivacyVisibility @default(CONTACTS)
+  readReceipts           Boolean           @default(true)
+  disappearingDefault    String            @default("Off")
+  enterIsSend            Boolean           @default(false)
+  fontSizeScale          Float             @default(1.0)
+  wallpaperIndex         Int               @default(0)
+  chatLockPin            String            @default("1234")
+  conversationTones      Boolean           @default(true)
+  messageNotifications   Boolean           @default(true)
+  groupNotifications     Boolean           @default(true)
+  callRingtone           Boolean           @default(true)
+  vibrate                Boolean           @default(true)
+  showPreviews           Boolean           @default(true)
+  twoStepVerification    Boolean           @default(false)
+  appLock                Boolean           @default(false)
+  autoDownloadWifi       Boolean           @default(true)
+  autoDownloadCellular   Boolean           @default(false)
+  cacheSizeMb            Float             @default(0.0)
+
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+
+  // Relations
+  contactsOwned          Contact[]         @relation("ContactOwner")
+  contactsAsTarget       Contact[]         @relation("ContactTarget")
+  participants           ChatParticipant[]
+  messagesSent           ChatMessage[]     @relation("MessageSender")
+  reactions              MessageReaction[]
+  starredMessages        StarredMessage[]
+  callsMade              CallRecord[]      @relation("CallCaller")
+  callsReceived          CallRecord[]      @relation("CallCallee")
+  statusUpdates          StatusUpdate[]
+  statusViews            StatusView[]
+  channelFollows         ChannelFollow[]
+  linkedDevices          LinkedDevice[]
+  notifications          Notification[]
+}
+
+model Contact {
+  id           String   @id @default(cuid())
+  ownerId      String
+  targetUserId String?
+  name         String
+  phone        String
+  about        String   @default("Hey there! I am using Candy Messenger.")
+  avatarUrl    String?
+  isPinned     Boolean  @default(false)
+  isBlocked    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  owner        User     @relation("ContactOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  targetUser   User?    @relation("ContactTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@unique([ownerId, phone])
+  @@index([ownerId])
+}
+
+model ChatThread {
+  id                String            @id @default(cuid())
+  isGroup           Boolean           @default(false)
+  name              String?
+  initials          String?
+  avatarUrl         String?
+  disappearingTimer String            @default("Off")
+  pinnedMessageId   String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  participants      ChatParticipant[]
+  messages          ChatMessage[]
+}
+
+model ChatParticipant {
+  id          String     @id @default(cuid())
+  threadId    String
+  userId      String
+  role        String     @default("MEMBER")
+  isPinned    Boolean    @default(false)
+  isMuted     Boolean    @default(false)
+  isArchived  Boolean    @default(false)
+  isLocked    Boolean    @default(false)
+  unreadCount Int        @default(0)
+  joinedAt    DateTime   @default(now())
+
+  thread      ChatThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([threadId, userId])
+  @@index([userId])
+}
+
+model ChatMessage {
+  id                   String            @id @default(cuid())
+  threadId             String
+  senderId             String
+  type                 MessageType       @default(TEXT)
+  text                 String            @db.Text
+  mediaUrl             String?
+  audioDurationSeconds Int?
+  videoDurationLabel   String?
+  documentName         String?
+  documentSize         String?
+  documentExt          String?
+  locationPlace        String?
+  locationAddress      String?
+  locationCoords       String?
+  sharedContactId      String?
+  sharedContactName    String?
+  sharedContactPhone   String?
+  pollData             Json?
+  eventData            Json?
+  stickerEmoji         String?
+  stickerLabel         String?
+  replyToId            String?
+  deliveryStatus       DeliveryStatus    @default(SENT)
+  isEdited             Boolean           @default(false)
+  isDeleted            Boolean           @default(false)
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  thread               ChatThread        @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  sender               User              @relation("MessageSender", fields: [senderId], references: [id], onDelete: Cascade)
+  replyTo              ChatMessage?      @relation("MessageReply", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies              ChatMessage[]     @relation("MessageReply")
+  reactions            MessageReaction[]
+  starredBy            StarredMessage[]
+
+  @@index([threadId, createdAt])
+  @@index([senderId])
+}
+
+model MessageReaction {
+  id        String      @id @default(cuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime    @default(now())
+
+  message   ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@index([messageId])
+}
+
+model StarredMessage {
+  id        String      @id @default(cuid())
+  userId    String
+  messageId String
+  createdAt DateTime    @default(now())
+
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message   ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, messageId])
+  @@index([userId])
+}
+
+model CallRecord {
+  id            String        @id @default(cuid())
+  callerId      String
+  calleeId      String?
+  contactName   String
+  avatarUrl     String?
+  isVideo       Boolean       @default(false)
+  direction     CallDirection @default(OUTGOING)
+  durationLabel String?
+  createdAt     DateTime      @default(now())
+
+  caller        User          @relation("CallCaller", fields: [callerId], references: [id], onDelete: Cascade)
+  callee        User?         @relation("CallCallee", fields: [calleeId], references: [id], onDelete: SetNull)
+
+  @@index([callerId, createdAt])
+}
+
+model StatusUpdate {
+  id           String       @id @default(cuid())
+  userId       String
+  text         String?      @db.Text
+  caption      String?
+  imageUrl     String?
+  bgStartHex   String?
+  bgEndHex     String?
+  likes        Int          @default(0)
+  expiresAt    DateTime
+  createdAt    DateTime     @default(now())
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  views        StatusView[]
+
+  @@index([userId, expiresAt])
+}
+
+model StatusView {
+  id        String       @id @default(cuid())
+  statusId  String
+  viewerId  String
+  viewedAt  DateTime     @default(now())
+
+  status    StatusUpdate @relation(fields: [statusId], references: [id], onDelete: Cascade)
+  viewer    User         @relation(fields: [viewerId], references: [id], onDelete: Cascade)
+
+  @@unique([statusId, viewerId])
+}
+
+model Channel {
+  id             String          @id @default(cuid())
+  slug           String          @unique
+  name           String
+  category       String
+  followersLabel String
+  latestPost     String          @db.Text
+  isVerified     Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+
+  follows        ChannelFollow[]
+}
+
+model ChannelFollow {
+  id        String   @id @default(cuid())
+  userId    String
+  channelId String
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel   Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, channelId])
+}
+
+model LinkedDevice {
+  id           String   @id @default(cuid())
+  userId       String
+  name         String
+  platform     String
+  lastActiveAt DateTime @default(now())
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType @default(SYSTEM)
+  title     String
+  body      String           @db.Text
+  data      Json?
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
