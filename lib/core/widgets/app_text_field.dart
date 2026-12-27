@@ -17,6 +17,7 @@ class AppTextField extends StatelessWidget {
     this.pill = true,
     this.fillColor,
     this.onChanged,
+    this.readOnly = false,
   });
 
   final TextEditingController controller;
@@ -29,6 +30,7 @@ class AppTextField extends StatelessWidget {
   final bool pill;
   final Color? fillColor;
   final ValueChanged<String>? onChanged;
+  final bool readOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -69,6 +71,7 @@ class AppTextField extends StatelessWidget {
             maxLines: maxLines,
             keyboardType: keyboardType,
             onChanged: onChanged,
+            readOnly: readOnly,
             style: context.textTheme.bodyMedium?.copyWith(
               color: palette.onSurface,
               fontWeight: FontWeight.w500,

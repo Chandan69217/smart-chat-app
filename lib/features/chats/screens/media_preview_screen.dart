@@ -1,17 +1,24 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../core/extensions/context_extensions.dart';
+import '../../../core/network/api_client.dart';
+import '../../../core/network/upload_service.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../../../core/widgets/smart_image.dart';
 import '../models/chat_message.dart';
+import '../widgets/media_preview_cards.dart';
 
 /// WhatsApp-style full-screen preview & caption editor supporting:
 /// - **Single or Multiple Photos** (swipeable, zoomable, thumbnail strip,
 ///   per-photo captions, remove & add more)
 /// - **Single or Multiple Videos** (swipeable preview cards, per-video caption)
 /// - **Single or Multiple Documents** (swipeable file cards, per-file caption)
-class MediaPreviewScreen extends StatefulWidget {
+///
+/// Uploads selected files via `POST /api/uploads` with progress, cancel, and
+/// real error handling before returning messages to the chat screen.
+class MediaPreviewScreen extends ConsumerStatefulWidget {
   const MediaPreviewScreen({
     super.key,
     required this.type,
@@ -106,10 +113,10 @@ class MediaPreviewScreen extends StatefulWidget {
   }
 
   @override
-  State<MediaPreviewScreen> createState() => _MediaPreviewScreenState();
+  ConsumerState<MediaPreviewScreen> createState() => _MediaPreviewScreenState();
 }
 
-class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
+class _MediaPreviewScreenState extends ConsumerState<MediaPreviewScreen> {
   late final PageController _pageController;
   late final TextEditingController _captionController;
   late List<String> _paths;
@@ -117,6 +124,11 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
   late List<SharedDocumentInfo> _docs;
   late List<String> _captions;
   int _currentIndex = 0;
+  bool _uploading = false;
+  double _uploadProgress = 0;
+  int _uploadingItem = 0;
+  String? _uploadError;
+  UploadCancelToken? _cancelToken;
 
   bool get _isMultiMode =>
       widget.mediaPaths.isNotEmpty || widget.documents.isNotEmpty;
@@ -151,6 +163,7 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
 
   @override
   void dispose() {
+    _cancelToken?.cancel();
     _pageController.dispose();
     _captionController.dispose();
     super.dispose();
@@ -225,22 +238,108 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
     }
   }
 
-  void _send() {
+  bool _isLocalFile(String? path) =>
+      path != null &&
+      path.isNotEmpty &&
+      !path.startsWith('http://') &&
+      !path.startsWith('https://') &&
+      !path.startsWith('assets/');
+
+  Future<void> _send() async {
+    if (_uploading) return;
     _syncCurrentCaption();
+
+    final hasAuth = ref.read(authTokenProvider) != null;
+    final uploader = ref.read(uploadServiceProvider);
+    final uploadedUrls = <int, String>{};
+
+    if (hasAuth && _itemCount > 0) {
+      final token = UploadCancelToken();
+      setState(() {
+        _uploading = true;
+        _uploadProgress = 0;
+        _uploadingItem = 0;
+        _uploadError = null;
+        _cancelToken = token;
+      });
+      try {
+        final purpose = widget.type == MessageType.document
+            ? UploadPurpose.document
+            : UploadPurpose.chatMedia;
+        for (var i = 0; i < _itemCount; i++) {
+          final localPath = widget.type == MessageType.document
+              ? _docs[i].filePath
+              : _paths[i];
+          if (!_isLocalFile(localPath)) continue;
+          if (mounted) {
+            setState(() => _uploadingItem = i + 1);
+          }
+          final asset = await uploader.uploadFile(
+            filePath: localPath!,
+            purpose: purpose,
+            cancelToken: token,
+            onProgress: (p) {
+              if (!mounted) return;
+              setState(() => _uploadProgress = (i + p) / _itemCount);
+            },
+          );
+          uploadedUrls[i] = asset.url;
+        }
+      } on UploadCancelledException {
+        if (mounted) {
+          setState(() {
+            _uploading = false;
+            _cancelToken = null;
+            _uploadError = 'Upload cancelled';
+          });
+        }
+        return;
+      } on ApiException catch (e) {
+        if (mounted) {
+          setState(() {
+            _uploading = false;
+            _cancelToken = null;
+            _uploadError = e.message;
+          });
+          showAppSnackBar(context, e.message, isError: true);
+        }
+        return;
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _uploading = false;
+            _cancelToken = null;
+            _uploadError = 'Upload failed. Check your connection and retry.';
+          });
+          showAppSnackBar(context, _uploadError!, isError: true);
+        }
+        return;
+      }
+    }
+
+    if (!mounted) return;
     final now = formatTimeOfDay(DateTime.now());
     final base = DateTime.now().microsecondsSinceEpoch;
 
     if (_isMultiMode) {
       final messages = List.generate(_itemCount, (i) {
         if (widget.type == MessageType.document) {
+          final doc = _docs[i];
+          final remoteUrl = uploadedUrls[i] ?? doc.filePath;
           return ChatMessage(
             id: '${base}_$i',
             text: _captions[i].trim(),
             timeLabel: now,
             isOutgoing: true,
             type: MessageType.document,
-            documentInfo: _docs[i],
-            deliveryStatus: MessageDeliveryStatus.sent,
+            imageAsset: remoteUrl,
+            documentInfo: SharedDocumentInfo(
+              fileName: doc.fileName,
+              sizeLabel: doc.sizeLabel,
+              extension: doc.extension,
+              filePath: remoteUrl,
+            ),
+            deliveryStatus: MessageDeliveryStatus.sending,
           );
         }
         return ChatMessage(
@@ -249,14 +348,20 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
           timeLabel: now,
           isOutgoing: true,
           type: widget.type,
-          imageAsset: _paths[i],
+          imageAsset: uploadedUrls[i] ?? _paths[i],
           videoDurationLabel: i < _videoLabels.length ? _videoLabels[i] : null,
-          deliveryStatus: MessageDeliveryStatus.sent,
+          deliveryStatus: MessageDeliveryStatus.sending,
         );
       });
       Navigator.of(context).pop(messages);
       return;
     }
+
+    final singleDoc = _docs.isNotEmpty ? _docs.first : widget.documentInfo;
+    final singleRemoteUrl = uploadedUrls[0] ??
+        (widget.type == MessageType.document
+            ? singleDoc?.filePath
+            : (_paths.isNotEmpty ? _paths.first : widget.mediaPath));
 
     final msg = ChatMessage(
       id: base.toString(),
@@ -264,13 +369,19 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
       timeLabel: now,
       isOutgoing: true,
       type: widget.type,
-      imageAsset: widget.type == MessageType.document
+      imageAsset: singleRemoteUrl,
+      videoDurationLabel: _videoLabels.isNotEmpty
+          ? _videoLabels.first
+          : widget.videoDurationLabel,
+      documentInfo: singleDoc == null
           ? null
-          : (_paths.isNotEmpty ? _paths.first : widget.mediaPath),
-      videoDurationLabel:
-          _videoLabels.isNotEmpty ? _videoLabels.first : widget.videoDurationLabel,
-      documentInfo: _docs.isNotEmpty ? _docs.first : widget.documentInfo,
-      deliveryStatus: MessageDeliveryStatus.sent,
+          : SharedDocumentInfo(
+              fileName: singleDoc.fileName,
+              sizeLabel: singleDoc.sizeLabel,
+              extension: singleDoc.extension,
+              filePath: singleRemoteUrl,
+            ),
+      deliveryStatus: MessageDeliveryStatus.sending,
     );
     Navigator.of(context).pop(msg);
   }
@@ -353,8 +464,13 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
                       ),
                     ),
                   ),
-                MessageType.video => _buildVideoCard(palette, idx),
-                MessageType.document => _buildDocCard(palette, _docs[idx]),
+                MessageType.video => MediaPreviewVideoCard(
+                    path: _paths[idx],
+                    label: idx < _videoLabels.length
+                        ? _videoLabels[idx]
+                        : 'VIDEO',
+                  ),
+                MessageType.document => MediaPreviewDocCard(doc: _docs[idx]),
                 _ => const SizedBox.shrink(),
               },
             ),
@@ -369,7 +485,7 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 itemCount: _itemCount +
                     (widget.type == MessageType.image ? 1 : 0),
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
                 itemBuilder: (_, idx) {
                   if (idx == _itemCount) {
                     return GestureDetector(
@@ -441,6 +557,49 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
                 },
               ),
             ),
+          if (_uploading)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Uploading $_uploadingItem / $_itemCount (${(_uploadProgress * 100).round()}%)',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => _cancelToken?.cancel(),
+                        child: const Text(
+                          'Cancel',
+                          style: TextStyle(color: Colors.redAccent),
+                        ),
+                      ),
+                    ],
+                  ),
+                  LinearProgressIndicator(
+                    value: _uploadProgress > 0 ? _uploadProgress : null,
+                    backgroundColor: Colors.white24,
+                    color: palette.primary,
+                  ),
+                ],
+              ),
+            )
+          else if (_uploadError != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Text(
+                _uploadError!,
+                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+                textAlign: TextAlign.center,
+              ),
+            ),
           // Caption bar + Send button with count badge
           SafeArea(
             top: false,
@@ -482,7 +641,7 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
                   ),
                   const SizedBox(width: 10),
                   GestureDetector(
-                    onTap: _send,
+                    onTap: _uploading ? null : _send,
                     child: Stack(
                       clipBehavior: Clip.none,
                       children: [
@@ -500,11 +659,19 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
                               ),
                             ],
                           ),
-                          child: Icon(
-                            Icons.send_rounded,
-                            color: palette.onPrimary,
-                            size: 22,
-                          ),
+                          child: _uploading
+                              ? const Padding(
+                                  padding: EdgeInsets.all(14),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.send_rounded,
+                                  color: palette.onPrimary,
+                                  size: 22,
+                                ),
                         ),
                         if (_itemCount > 1)
                           Positioned(
@@ -539,136 +706,5 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
         ],
       ),
     );
-  }
-
-  Widget _buildVideoCard(dynamic palette, int idx) {
-    final path = _paths[idx];
-    final label = idx < _videoLabels.length ? _videoLabels[idx] : 'VIDEO';
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Container(
-          width: double.infinity,
-          constraints: const BoxConstraints(maxWidth: 340),
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 34),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                palette.secondary.withValues(alpha: 0.55),
-                const Color(0xFF1A1026),
-              ],
-            ),
-            borderRadius: BorderRadius.circular(28),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 72,
-                height: 72,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.16),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.play_arrow_rounded,
-                  color: Colors.white,
-                  size: 42,
-                ),
-              ),
-              const SizedBox(height: 18),
-              Text(
-                _fileName(path) ?? 'Selected Video',
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                label,
-                style: const TextStyle(
-                  color: Colors.white70,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDocCard(dynamic palette, SharedDocumentInfo doc) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Container(
-          width: double.infinity,
-          constraints: const BoxConstraints(maxWidth: 340),
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: const Color(0xFF181822),
-            borderRadius: BorderRadius.circular(28),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 72,
-                height: 72,
-                decoration: BoxDecoration(
-                  color: palette.tertiary.withValues(alpha: 0.24),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  doc.extension,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                doc.fileName,
-                textAlign: TextAlign.center,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              if (doc.sizeLabel.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  doc.sizeLabel,
-                  style: const TextStyle(color: Colors.white70, fontSize: 13),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  String? _fileName(String? path) {
-    if (path == null || path.isEmpty) return null;
-    final parts = path.split(RegExp(r'[/\\]'));
-    return parts.isEmpty ? path : parts.last;
   }
 }

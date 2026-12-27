@@ -2,13 +2,15 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../extensions/context_extensions.dart';
+import '../network/upload_service.dart';
 import '../utils/app_formatters.dart';
 
 /// Circular avatar with optional presence dot, initials fallback,
 /// and ring highlight styled for the Candy design system.
-class AppAvatar extends StatelessWidget {
+class AppAvatar extends ConsumerWidget {
   const AppAvatar({
     super.key,
     this.assetPath,
@@ -43,7 +45,7 @@ class AppAvatar extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final palette = context.palette;
     final dotSize = size >= 80
         ? 18.0
@@ -54,8 +56,25 @@ class AppAvatar extends StatelessWidget {
     Widget inner;
     if (assetPath != null && assetPath!.isNotEmpty) {
       final path = assetPath!;
+      final uploader = ref.read(uploadServiceProvider);
       Widget image;
-      if (path.startsWith('http://') || path.startsWith('https://')) {
+      if (uploader.isProtectedUploadUrl(path)) {
+        image = FutureBuilder<File?>(
+          future: uploader.downloadToCache(path),
+          builder: (context, snap) {
+            final cached = snap.data;
+            if (cached == null) return _buildInitials(context);
+            return Image.file(
+              cached,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stackTrace) =>
+                  _buildInitials(context),
+            );
+          },
+        );
+      } else if (path.startsWith('http://') || path.startsWith('https://')) {
         image = Image.network(
           path,
           width: size,

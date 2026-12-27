@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/network/socket_service.dart';
+import '../../../core/network/upload_service.dart';
 import '../../../core/services/app_storage.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../../../shared/models/user_profile.dart';
@@ -59,18 +62,29 @@ class CurrentUserNotifier extends Notifier<UserProfile> {
     final nextName =
         (name != null && name.trim().isNotEmpty) ? name.trim() : null;
     final nextBio = bio?.trim();
-    final nextPhone = (phone != null && phone.trim().isNotEmpty)
-        ? phone.replaceAll(RegExp(r'[^\d+]'), '')
-        : null;
-    final nextAvatar =
+    String? avatarUrlToSave =
         (avatarPath != null && avatarPath.trim().isNotEmpty)
             ? avatarPath.trim()
             : null;
 
+    if (ref.read(authTokenProvider) != null &&
+        avatarUrlToSave != null &&
+        !avatarUrlToSave.startsWith('http://') &&
+        !avatarUrlToSave.startsWith('https://') &&
+        !avatarUrlToSave.startsWith('assets/') &&
+        File(avatarUrlToSave).existsSync()) {
+      final uploaded = await ref.read(uploadServiceProvider).uploadFile(
+            filePath: avatarUrlToSave,
+            purpose: UploadPurpose.avatar,
+          );
+      avatarUrlToSave = uploaded.url;
+    }
+
+    final nextAvatar = avatarUrlToSave;
+
     state = state.copyWith(
       name: nextName,
       bio: nextBio,
-      phone: nextPhone,
       avatarPath: nextAvatar,
     );
 
@@ -86,10 +100,9 @@ class CurrentUserNotifier extends Notifier<UserProfile> {
 
     if (ref.read(authTokenProvider) == null) return;
     final res = await ref.read(apiClientProvider).patch('/auth/me', body: {
-      if (nextName != null) 'name': nextName,
-      if (nextBio != null) 'bio': nextBio,
-      if (nextPhone != null) 'phone': nextPhone,
-      if (nextAvatar != null) 'avatarUrl': nextAvatar,
+      'name': ?nextName,
+      'bio': ?nextBio,
+      'avatarUrl': ?nextAvatar,
     });
     if (res['user'] is Map<String, dynamic>) {
       setFromServer(res['user'] as Map<String, dynamic>);

@@ -3,11 +3,20 @@ import { Server as SocketServer } from 'socket.io';
 import { verifyAccessToken } from '../lib/jwt';
 import { prisma } from '../lib/prisma';
 import { notifyUser } from '../services/notificationService';
+import { isBlockedBetween } from '../utils/blocks';
+import { emitPresenceToPermitted } from '../utils/presence';
+import {
+  presenceSetSocketSchema,
+  threadIdSocketSchema,
+  callInviteSocketSchema,
+  callRefSocketSchema,
+  callEndSocketSchema,
+  callToggleVideoSocketSchema,
+  callOfferSocketSchema,
+  callAnswerSocketSchema,
+  callIceSocketSchema,
+} from '../validators/socket.validators';
 
-/**
- * Resolves a peer identifier coming from the Flutter client (which may be a
- * User ID, a Contact ID, or a 1-on-1 ChatThread ID) to the actual User ID.
- */
 async function resolveTargetUserId(
   callerId: string,
   rawTarget: string,
@@ -36,6 +45,33 @@ async function resolveTargetUserId(
   }
 
   return null;
+}
+
+async function isThreadMember(threadId: string, userId: string): Promise<boolean> {
+  const part = await prisma.chatParticipant.findUnique({
+    where: { threadId_userId: { threadId, userId } },
+    select: { id: true },
+  });
+  return Boolean(part);
+}
+
+/**
+ * Fetches an active CallSession and returns the verified peer userId ONLY if
+ * `userId` is one of the two participants. Prevents relaying SDP/ICE or call
+ * control events to arbitrary users.
+ */
+async function getVerifiedCallPeer(
+  callId: string,
+  userId: string,
+): Promise<{ session: { id: string; callerId: string; calleeId: string; isVideo: boolean; status: string }; peerId: string } | null> {
+  const session = await prisma.callSession.findUnique({
+    where: { id: callId },
+    select: { id: true, callerId: true, calleeId: true, isVideo: true, status: true },
+  });
+  if (!session) return null;
+  if (session.callerId !== userId && session.calleeId !== userId) return null;
+  const peerId = session.callerId === userId ? session.calleeId : session.callerId;
+  return { session, peerId };
 }
 
 interface PendingCallInvite {
@@ -75,18 +111,23 @@ export function attachChatSocket(
 
   io.on('connection', async (socket) => {
     const userId = socket.data.userId as string;
-    // Personal room for notifications, incoming calls, and profile sync events.
     socket.join(`user:${userId}`);
+
+    const now = new Date();
     await prisma.user
       .update({
         where: { id: userId },
-        data: { status: 'ONLINE', lastSeenAt: new Date() },
+        data: { status: 'ONLINE', lastSeenAt: now },
       })
       .catch(() => {});
-    io.emit('presence:update', { id: userId, status: 'ONLINE', lastSeenAt: new Date() });
+    await emitPresenceToPermitted(userId, {
+      id: userId,
+      status: 'ONLINE',
+      lastSeenAt: now,
+    }).catch(() => {});
 
     // Deliver any pending call invite waiting while this user was offline.
-    for (const [callId, invite] of pendingCallInvites.entries()) {
+    for (const invite of pendingCallInvites.values()) {
       if (invite.to === userId) {
         io.to(`user:${userId}`).emit('call:incoming', {
           callId: invite.callId,
@@ -95,267 +136,394 @@ export function attachChatSocket(
           callerAvatar: invite.callerAvatar,
           isVideo: invite.isVideo,
         });
-        // Keep pending until callee emits call:ringing / accept / reject or timer expires.
-        pendingCallInvites.set(callId, invite);
       }
     }
 
-    // Explicit foreground / background presence updates from app lifecycle.
-    socket.on('presence:set', async (payload: { status?: 'ONLINE' | 'OFFLINE' | 'AWAY' | 'BUSY' }) => {
-      const next = payload?.status === 'ONLINE'
-        ? 'ONLINE'
-        : payload?.status === 'AWAY'
-          ? 'AWAY'
-          : payload?.status === 'BUSY'
-            ? 'BUSY'
-            : 'OFFLINE';
-      const now = new Date();
+    socket.on('presence:set', async (raw) => {
+      const parsed = presenceSetSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const next = parsed.data.status;
+      const ts = new Date();
       await prisma.user
         .update({
           where: { id: userId },
-          data: { status: next, lastSeenAt: now },
+          data: { status: next, lastSeenAt: ts },
         })
         .catch(() => {});
-      io.emit('presence:update', { id: userId, status: next, lastSeenAt: now });
+      await emitPresenceToPermitted(userId, {
+        id: userId,
+        status: next,
+        lastSeenAt: ts,
+      }).catch(() => {});
     });
 
-    socket.on('thread:join', (threadId: string) => {
+    socket.on('thread:join', async (raw) => {
+      const parsed = threadIdSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const threadId = parsed.data;
+      if (!(await isThreadMember(threadId, userId))) {
+        socket.emit('error:forbidden', { event: 'thread:join', threadId });
+        return;
+      }
       socket.join(threadId);
     });
 
-    socket.on('thread:leave', (threadId: string) => {
-      socket.leave(threadId);
+    socket.on('thread:leave', (raw) => {
+      const parsed = threadIdSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      socket.leave(parsed.data);
     });
 
-    socket.on('typing:start', (threadId: string) => {
-      socket
-        .to(threadId)
-        .emit('typing:update', { threadId, userId, isTyping: true });
-    });
+    socket.on('typing:start', async (raw) => {
+      const parsed = threadIdSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const threadId = parsed.data;
+      if (!(await isThreadMember(threadId, userId))) return;
 
-    socket.on('typing:stop', (threadId: string) => {
-      socket
-        .to(threadId)
-        .emit('typing:update', { threadId, userId, isTyping: false });
-    });
-
-    // ---------------- Real-time Audio & Video Call Signaling ----------------
-
-    socket.on(
-      'call:invite',
-      async (payload: {
-        to: string;
-        callId: string;
-        isVideo: boolean;
-        callerName?: string;
-        callerAvatar?: string;
-      }) => {
-        const targetUserId = await resolveTargetUserId(userId, payload.to);
-        if (!targetUserId) {
-          socket.emit('call:unavailable', {
-            callId: payload.callId,
-            reason: 'User is not on Candy Messenger yet',
-          });
-          return;
-        }
-
-        const caller = await prisma.user.findUnique({
-          where: { id: userId },
-          select: { name: true, avatarUrl: true },
+      const participants = await prisma.chatParticipant.findMany({
+        where: { threadId, userId: { not: userId } },
+        select: { userId: true },
+      });
+      for (const p of participants) {
+        io.to(`user:${p.userId}`).emit('typing:update', {
+          threadId,
+          userId,
+          isTyping: true,
         });
-        const callerName = payload.callerName ?? caller?.name ?? 'Candy User';
-        const callerAvatar = payload.callerAvatar ?? caller?.avatarUrl ?? '';
+      }
+    });
 
-        const targetRoom = io.sockets.adapter.rooms.get(`user:${targetUserId}`);
-        const isOnline = Boolean(targetRoom && targetRoom.size > 0);
+    socket.on('typing:stop', async (raw) => {
+      const parsed = threadIdSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const threadId = parsed.data;
+      if (!(await isThreadMember(threadId, userId))) return;
 
-        // Return resolved peer userId so caller targets the exact user room for ICE/SDP.
-        socket.emit('call:resolved', {
-          callId: payload.callId,
-          targetUserId,
-          isOnline,
+      const participants = await prisma.chatParticipant.findMany({
+        where: { threadId, userId: { not: userId } },
+        select: { userId: true },
+      });
+      for (const p of participants) {
+        io.to(`user:${p.userId}`).emit('typing:update', {
+          threadId,
+          userId,
+          isTyping: false,
         });
+      }
+    });
 
-        if (!isOnline) {
-          // Keep caller on "Calling..." (do NOT emit call:ringing or hang up immediately).
-          // If the recipient opens the app within 35s, deliver call:incoming right away.
-          const existing = pendingCallInvites.get(payload.callId);
-          if (existing) clearTimeout(existing.timer);
-          const timer = setTimeout(async () => {
-            if (!pendingCallInvites.has(payload.callId)) return;
-            pendingCallInvites.delete(payload.callId);
-            await notifyUser({
-              userId: targetUserId,
-              senderId: userId,
-              type: 'CALL_MISSED',
-              title: payload.isVideo ? 'Missed Video Call' : 'Missed Voice Call',
-              body: `Missed ${payload.isVideo ? 'video ' : ''}call from ${callerName}`,
-              data: { route: '/calls', callId: payload.callId, isVideo: payload.isVideo },
-            }).catch(() => null);
-            io.to(`user:${userId}`).emit('call:unavailable', {
-              callId: payload.callId,
-              reason: 'No answer',
-            });
-          }, 35_000);
+    // ---------------- Hardened Call Signaling ----------------
 
-          pendingCallInvites.set(payload.callId, {
-            callId: payload.callId,
-            from: userId,
-            to: targetUserId,
-            callerName,
-            callerAvatar,
-            isVideo: payload.isVideo,
-            timer,
+    socket.on('call:invite', async (raw) => {
+      const parsed = callInviteSocketSchema.safeParse(raw);
+      if (!parsed.success) {
+        socket.emit('call:unavailable', { reason: 'Invalid call invite payload' });
+        return;
+      }
+      const { to, callId, isVideo } = parsed.data;
+
+      const targetUserId = await resolveTargetUserId(userId, to);
+      if (!targetUserId || targetUserId === userId) {
+        socket.emit('call:unavailable', {
+          callId,
+          reason: 'User is not on Candy Messenger yet',
+        });
+        return;
+      }
+
+      if (await isBlockedBetween(userId, targetUserId)) {
+        socket.emit('call:unavailable', {
+          callId,
+          reason: 'Unable to reach this user',
+        });
+        return;
+      }
+
+      // Always take caller identity from the database — NEVER trust client fields.
+      const caller = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { name: true, avatarUrl: true },
+      });
+      const callerName = caller?.name ?? 'Candy User';
+      const callerAvatar = caller?.avatarUrl ?? '';
+
+      // Create authoritative CallSession used to verify all subsequent signaling events.
+      await prisma.callSession
+        .create({
+          data: {
+            id: callId,
+            callerId: userId,
+            calleeId: targetUserId,
+            isVideo,
+            status: 'RINGING',
+          },
+        })
+        .catch(() => null);
+
+      const targetRoom = io.sockets.adapter.rooms.get(`user:${targetUserId}`);
+      const isOnline = Boolean(targetRoom && targetRoom.size > 0);
+
+      socket.emit('call:resolved', {
+        callId,
+        targetUserId,
+        isOnline,
+      });
+
+      if (!isOnline) {
+        const existing = pendingCallInvites.get(callId);
+        if (existing) clearTimeout(existing.timer);
+        const timer = setTimeout(async () => {
+          if (!pendingCallInvites.has(callId)) return;
+          pendingCallInvites.delete(callId);
+          await prisma.callSession
+            .update({
+              where: { id: callId },
+              data: { status: 'MISSED', endedAt: new Date() },
+            })
+            .catch(() => {});
+          await notifyUser({
+            userId: targetUserId,
+            senderId: userId,
+            type: 'CALL_MISSED',
+            title: isVideo ? 'Missed Video Call' : 'Missed Voice Call',
+            body: `Missed ${isVideo ? 'video ' : ''}call from ${callerName}`,
+            data: { route: '/calls', callId, isVideo },
+          }).catch(() => null);
+          io.to(`user:${userId}`).emit('call:unavailable', {
+            callId,
+            reason: 'No answer',
           });
-          return;
-        }
+        }, 35_000);
 
-        io.to(`user:${targetUserId}`).emit('call:incoming', {
-          callId: payload.callId,
+        pendingCallInvites.set(callId, {
+          callId,
           from: userId,
+          to: targetUserId,
           callerName,
           callerAvatar,
-          isVideo: payload.isVideo,
+          isVideo,
+          timer,
         });
+        return;
+      }
 
-        await notifyUser({
-          userId: targetUserId,
-          senderId: userId,
-          type: 'CALL_INCOMING',
-          title: payload.isVideo ? 'Incoming Video Call' : 'Incoming Voice Call',
-          body: `${callerName} is calling you...`,
+      io.to(`user:${targetUserId}`).emit('call:incoming', {
+        callId,
+        from: userId,
+        callerName,
+        callerAvatar,
+        isVideo,
+      });
+
+      await notifyUser({
+        userId: targetUserId,
+        senderId: userId,
+        type: 'CALL_INCOMING',
+        title: isVideo ? 'Incoming Video Call' : 'Incoming Voice Call',
+        body: `${callerName} is calling you...`,
+        data: {
+          route: '/incoming-call',
+          callId,
+          from: userId,
+          isVideo,
+        },
+      }).catch(() => null);
+    });
+
+    socket.on('call:ringing', async (raw) => {
+      const parsed = callRefSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified || verified.session.calleeId !== userId) return;
+
+      const pending = pendingCallInvites.get(parsed.data.callId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingCallInvites.delete(parsed.data.callId);
+      }
+      io.to(`user:${verified.peerId}`).emit('call:ringing', {
+        from: userId,
+        callId: parsed.data.callId,
+      });
+    });
+
+    socket.on('call:accept', async (raw) => {
+      const parsed = callRefSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified || verified.session.calleeId !== userId) return;
+
+      const pending = pendingCallInvites.get(parsed.data.callId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingCallInvites.delete(parsed.data.callId);
+      }
+      await prisma.callSession
+        .update({ where: { id: parsed.data.callId }, data: { status: 'ACCEPTED' } })
+        .catch(() => {});
+      io.to(`user:${verified.peerId}`).emit('call:accept', {
+        from: userId,
+        callId: parsed.data.callId,
+      });
+    });
+
+    socket.on('call:reject', async (raw) => {
+      const parsed = callRefSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified) return;
+
+      const pending = pendingCallInvites.get(parsed.data.callId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingCallInvites.delete(parsed.data.callId);
+      }
+      await prisma.callSession
+        .update({
+          where: { id: parsed.data.callId },
+          data: { status: 'REJECTED', endedAt: new Date() },
+        })
+        .catch(() => {});
+      io.to(`user:${verified.peerId}`).emit('call:reject', {
+        from: userId,
+        callId: parsed.data.callId,
+      });
+    });
+
+    socket.on('call:busy', async (raw) => {
+      const parsed = callRefSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified) return;
+
+      await prisma.callSession
+        .update({
+          where: { id: parsed.data.callId },
+          data: { status: 'BUSY', endedAt: new Date() },
+        })
+        .catch(() => {});
+      io.to(`user:${verified.peerId}`).emit('call:busy', {
+        from: userId,
+        callId: parsed.data.callId,
+      });
+    });
+
+    socket.on('call:end', async (raw) => {
+      const parsed = callEndSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified) return;
+
+      const pending = pendingCallInvites.get(parsed.data.callId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingCallInvites.delete(parsed.data.callId);
+      }
+      await prisma.callSession
+        .update({
+          where: { id: parsed.data.callId },
           data: {
-            route: '/incoming-call',
-            callId: payload.callId,
-            from: userId,
-            isVideo: payload.isVideo,
+            status: parsed.data.missed ? 'MISSED' : 'ENDED',
+            endedAt: new Date(),
           },
-        }).catch(() => null);
-      },
-    );
+        })
+        .catch(() => {});
 
-    socket.on('call:ringing', (payload: { to: string; callId: string }) => {
-      const pending = pendingCallInvites.get(payload.callId);
-      if (pending) {
-        clearTimeout(pending.timer);
-        pendingCallInvites.delete(payload.callId);
-      }
-      io.to(`user:${payload.to}`).emit('call:ringing', {
+      io.to(`user:${verified.peerId}`).emit('call:end', {
         from: userId,
-        callId: payload.callId,
+        callId: parsed.data.callId,
       });
-    });
 
-    socket.on('call:accept', (payload: { to: string; callId: string }) => {
-      const pending = pendingCallInvites.get(payload.callId);
-      if (pending) {
-        clearTimeout(pending.timer);
-        pendingCallInvites.delete(payload.callId);
-      }
-      io.to(`user:${payload.to}`).emit('call:accept', {
-        from: userId,
-        callId: payload.callId,
-      });
-    });
-
-    socket.on('call:reject', (payload: { to: string; callId: string }) => {
-      const pending = pendingCallInvites.get(payload.callId);
-      if (pending) {
-        clearTimeout(pending.timer);
-        pendingCallInvites.delete(payload.callId);
-      }
-      io.to(`user:${payload.to}`).emit('call:reject', {
-        from: userId,
-        callId: payload.callId,
-      });
-    });
-
-    socket.on('call:busy', (payload: { to: string; callId: string }) => {
-      io.to(`user:${payload.to}`).emit('call:busy', {
-        from: userId,
-        callId: payload.callId,
-      });
-    });
-
-    socket.on('call:end', async (payload: { to: string; callId: string; missed?: boolean; isVideo?: boolean }) => {
-      const pending = pendingCallInvites.get(payload.callId);
-      if (pending) {
-        clearTimeout(pending.timer);
-        pendingCallInvites.delete(payload.callId);
-      }
-      io.to(`user:${payload.to}`).emit('call:end', {
-        from: userId,
-        callId: payload.callId,
-      });
-      if (payload.missed) {
+      if (parsed.data.missed && verified.session.callerId === userId) {
         const caller = await prisma.user.findUnique({
           where: { id: userId },
           select: { name: true },
         });
         await notifyUser({
-          userId: payload.to,
+          userId: verified.peerId,
           senderId: userId,
           type: 'CALL_MISSED',
-          title: payload.isVideo ? 'Missed Video Call' : 'Missed Voice Call',
-          body: `Missed ${payload.isVideo ? 'video ' : ''}call from ${caller?.name ?? 'Candy User'}`,
-          data: { route: '/calls', callId: payload.callId, isVideo: Boolean(payload.isVideo) },
+          title: verified.session.isVideo ? 'Missed Video Call' : 'Missed Voice Call',
+          body: `Missed ${verified.session.isVideo ? 'video ' : ''}call from ${caller?.name ?? 'Candy User'}`,
+          data: {
+            route: '/calls',
+            callId: parsed.data.callId,
+            isVideo: verified.session.isVideo,
+          },
         }).catch(() => null);
       }
     });
 
-    socket.on(
-      'call:toggle-video',
-      (payload: { to: string; callId: string; enabled: boolean }) => {
-        io.to(`user:${payload.to}`).emit('call:toggle-video', {
-          from: userId,
-          callId: payload.callId,
-          enabled: payload.enabled,
-        });
-      },
-    );
+    socket.on('call:toggle-video', async (raw) => {
+      const parsed = callToggleVideoSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified) return;
+      io.to(`user:${verified.peerId}`).emit('call:toggle-video', {
+        from: userId,
+        callId: parsed.data.callId,
+        enabled: parsed.data.enabled,
+      });
+    });
 
-    socket.on(
-      'call:offer',
-      (payload: { to: string; callId?: string; sdp: unknown; isVideo: boolean }) => {
-        io.to(`user:${payload.to}`).emit('call:offer', {
-          from: userId,
-          ...payload,
-        });
-      },
-    );
+    socket.on('call:offer', async (raw) => {
+      const parsed = callOfferSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified || verified.session.status === 'ENDED' || verified.session.status === 'REJECTED') {
+        return;
+      }
+      io.to(`user:${verified.peerId}`).emit('call:offer', {
+        from: userId,
+        callId: parsed.data.callId,
+        isVideo: parsed.data.isVideo,
+        sdp: parsed.data.sdp,
+      });
+    });
 
-    socket.on(
-      'call:answer',
-      (payload: { to: string; callId?: string; sdp: unknown }) => {
-        io.to(`user:${payload.to}`).emit('call:answer', {
-          from: userId,
-          ...payload,
-        });
-      },
-    );
+    socket.on('call:answer', async (raw) => {
+      const parsed = callAnswerSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified || verified.session.status === 'ENDED' || verified.session.status === 'REJECTED') {
+        return;
+      }
+      io.to(`user:${verified.peerId}`).emit('call:answer', {
+        from: userId,
+        callId: parsed.data.callId,
+        sdp: parsed.data.sdp,
+      });
+    });
 
-    socket.on(
-      'call:ice',
-      (payload: { to: string; callId?: string; candidate: unknown }) => {
-        io.to(`user:${payload.to}`).emit('call:ice', {
-          from: userId,
-          ...payload,
-        });
-      },
-    );
+    socket.on('call:ice', async (raw) => {
+      const parsed = callIceSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified || verified.session.status === 'ENDED' || verified.session.status === 'REJECTED') {
+        return;
+      }
+      io.to(`user:${verified.peerId}`).emit('call:ice', {
+        from: userId,
+        callId: parsed.data.callId,
+        candidate: parsed.data.candidate,
+      });
+    });
 
     socket.on('disconnect', async () => {
-      // Only mark OFFLINE if the user has no other active socket connections.
       const room = io.sockets.adapter.rooms.get(`user:${userId}`);
       if (room && room.size > 0) return;
-      const now = new Date();
+      const ts = new Date();
       await prisma.user
         .update({
           where: { id: userId },
-          data: { status: 'OFFLINE', lastSeenAt: now },
+          data: { status: 'OFFLINE', lastSeenAt: ts },
         })
         .catch(() => {});
-      io.emit('presence:update', { id: userId, status: 'OFFLINE', lastSeenAt: now });
+      await emitPresenceToPermitted(userId, {
+        id: userId,
+        status: 'OFFLINE',
+        lastSeenAt: ts,
+      }).catch(() => {});
     });
   });
 

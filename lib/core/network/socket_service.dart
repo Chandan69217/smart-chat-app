@@ -3,6 +3,7 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../../features/calls/services/call_manager.dart';
 import '../../features/chats/providers/chats_provider.dart';
+import '../../features/chats/providers/typing_provider.dart';
 import '../../features/contacts/providers/contacts_provider.dart';
 import '../../features/notifications/providers/notifications_provider.dart';
 import 'api_client.dart';
@@ -58,8 +59,54 @@ class SocketService {
       }
     });
 
-    socket.on('message:new', (_) {
-      _ref.read(chatsProvider.notifier).refresh().catchError((_) {});
+    socket.on('message:new', (data) {
+      if (data is Map) {
+        _ref
+            .read(chatsProvider.notifier)
+            .handleSocketMessageNew(Map<String, dynamic>.from(data));
+      } else {
+        _ref.read(chatsProvider.notifier).refresh().catchError((_) {});
+      }
+    });
+
+    socket.on('message:updated', (data) {
+      if (data is Map) {
+        _ref
+            .read(chatsProvider.notifier)
+            .handleSocketMessageUpdated(Map<String, dynamic>.from(data));
+      }
+    });
+
+    socket.on('message:deleted', (data) {
+      if (data is Map) {
+        _ref
+            .read(chatsProvider.notifier)
+            .handleSocketMessageDeleted(Map<String, dynamic>.from(data));
+      }
+    });
+
+    socket.on('message:reactions', (data) {
+      if (data is Map) {
+        _ref
+            .read(chatsProvider.notifier)
+            .handleSocketMessageReactions(Map<String, dynamic>.from(data));
+      }
+    });
+
+    socket.on('typing:update', (data) {
+      if (data is Map) {
+        final m = Map<String, dynamic>.from(data);
+        final threadId = m['threadId'] as String?;
+        final userId = m['userId'] as String?;
+        final isTyping = m['isTyping'] as bool? ?? false;
+        if (threadId != null && userId != null) {
+          _ref.read(typingUsersProvider.notifier).handleTypingUpdate(
+                threadId: threadId,
+                userId: userId,
+                isTyping: isTyping,
+              );
+        }
+      }
     });
 
     socket.on('presence:update', (_) {
@@ -171,6 +218,14 @@ class SocketService {
 
   void leaveThread(String threadId) {
     _socket?.emit('thread:leave', threadId);
+  }
+
+  void startTyping(String threadId) {
+    _socket?.emit('typing:start', threadId);
+  }
+
+  void stopTyping(String threadId) {
+    _socket?.emit('typing:stop', threadId);
   }
 
   void disconnect() {

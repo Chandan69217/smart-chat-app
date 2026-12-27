@@ -28,6 +28,7 @@ class ChatInputBar extends StatefulWidget {
     required this.onSendSticker,
     required this.onSendGif,
     required this.onAttachTap,
+    this.onTypingChanged,
     this.replyTo,
     this.onCancelReply,
     this.editingMessage,
@@ -39,6 +40,7 @@ class ChatInputBar extends StatefulWidget {
   final void Function(String emoji, String label) onSendSticker;
   final void Function(String emoji, String label) onSendGif;
   final VoidCallback onAttachTap;
+  final ValueChanged<bool>? onTypingChanged;
   final ReplyPreview? replyTo;
   final VoidCallback? onCancelReply;
   final ChatMessage? editingMessage;
@@ -58,6 +60,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
   int _recordSeconds = 0;
   String? _recordingPath;
   Timer? _recordTimer;
+  Timer? _typingIdleTimer;
+  bool _isTypingEmitted = false;
 
   @override
   void initState() {
@@ -66,6 +70,23 @@ class _ChatInputBarState extends State<ChatInputBar> {
       final nonEmpty = _controller.text.trim().isNotEmpty;
       if (nonEmpty != _hasText) {
         setState(() => _hasText = nonEmpty);
+      }
+      if (nonEmpty) {
+        if (!_isTypingEmitted) {
+          _isTypingEmitted = true;
+          widget.onTypingChanged?.call(true);
+        }
+        _typingIdleTimer?.cancel();
+        _typingIdleTimer = Timer(const Duration(milliseconds: 2200), () {
+          if (_isTypingEmitted) {
+            _isTypingEmitted = false;
+            widget.onTypingChanged?.call(false);
+          }
+        });
+      } else if (_isTypingEmitted) {
+        _typingIdleTimer?.cancel();
+        _isTypingEmitted = false;
+        widget.onTypingChanged?.call(false);
       }
     });
     _focusNode.addListener(() {
@@ -90,6 +111,10 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
   @override
   void dispose() {
+    _typingIdleTimer?.cancel();
+    if (_isTypingEmitted) {
+      widget.onTypingChanged?.call(false);
+    }
     _recordTimer?.cancel();
     _recorder.dispose();
     _controller.dispose();
@@ -100,6 +125,11 @@ class _ChatInputBarState extends State<ChatInputBar> {
   void _handleSend() {
     final text = _controller.text.trim();
     if (text.isEmpty) return;
+    _typingIdleTimer?.cancel();
+    if (_isTypingEmitted) {
+      _isTypingEmitted = false;
+      widget.onTypingChanged?.call(false);
+    }
     widget.onSendText(text);
     _controller.clear();
   }

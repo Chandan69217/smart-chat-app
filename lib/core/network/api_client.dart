@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/app_storage.dart';
+import '../services/secure_storage_service.dart';
 
 /// Environment-aware API base URL.
 /// Override at build/run time with:
@@ -15,8 +16,12 @@ class ApiConfig {
   static String get baseUrl {
     if (_definedUrl.isNotEmpty) return _definedUrl;
     if (!kIsWeb && Platform.isAndroid) {
+      // return 'https://skillfonder.com/api';
+
       return 'http://10.0.2.2:4000/api';
     }
+    // return 'https://skillfonder.com/api';
+
     return 'http://localhost:4000/api';
   }
 }
@@ -41,6 +46,7 @@ class AuthTokenNotifier extends Notifier<String?> {
   void setToken(String? token) {
     state = token;
     ref.read(appStorageProvider).setAuthToken(token);
+    ref.read(secureStorageProvider).writeAccessToken(token).catchError((_) {});
   }
 }
 
@@ -63,25 +69,23 @@ class ApiClient {
     return query == null ? base : base.replace(queryParameters: query);
   }
 
-  Future<Map<String, dynamic>> get(
-    String path, {
-    Map<String, String>? query,
-  }) =>
+  Future<Map<String, dynamic>> get(String path, {Map<String, String>? query}) =>
       _send('GET', path, query: query);
 
   Future<Map<String, dynamic>> post(
     String path, {
     Map<String, dynamic>? body,
-  }) =>
-      _send('POST', path, body: body);
+  }) => _send('POST', path, body: body);
 
   Future<Map<String, dynamic>> patch(
     String path, {
     Map<String, dynamic>? body,
-  }) =>
-      _send('PATCH', path, body: body);
+  }) => _send('PATCH', path, body: body);
 
-  Future<Map<String, dynamic>> delete(String path) => _send('DELETE', path);
+  Future<Map<String, dynamic>> delete(
+    String path, {
+    Map<String, String>? query,
+  }) => _send('DELETE', path, query: query);
 
   Future<Map<String, dynamic>> _send(
     String method,

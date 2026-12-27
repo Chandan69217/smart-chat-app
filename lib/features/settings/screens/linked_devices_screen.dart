@@ -58,17 +58,17 @@ class LinkedDevicesScreen extends ConsumerWidget {
                 ),
                 const SizedBox(height: 18),
                 AppButton(
-                  label: 'Link a Device',
+                  label: 'Link a Device (Coming Soon)',
                   leadingIcon: Icons.qr_code_scanner_rounded,
-                  onPressed: () {
-                    ref
-                        .read(appSettingsProvider.notifier)
-                        .linkDevice('Safari on iPad', 'Tablet');
-                    showAppSnackBar(
-                      context,
-                      'New device linked successfully!',
-                    );
-                  },
+                  onPressed: null,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'QR device linking requires end-to-end key verification and is coming in a future update.',
+                  textAlign: TextAlign.center,
+                  style: context.textTheme.bodySmall?.copyWith(
+                    color: palette.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),

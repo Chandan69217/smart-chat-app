@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DISAPPEARING_TIMER_VALUES } from '../utils/disappearing';
 
 export const createCallSchema = z.object({
   calleeId: z.string().trim().optional(),
@@ -26,11 +27,10 @@ export const updateSettingsSchema = z.object({
   profilePhotoVisibility: z.enum(['EVERYONE', 'CONTACTS', 'NOBODY']).optional(),
   aboutVisibility: z.enum(['EVERYONE', 'CONTACTS', 'NOBODY']).optional(),
   readReceipts: z.boolean().optional(),
-  disappearingDefault: z.enum(['Off', '24 hours', '7 days', '90 days']).optional(),
+  disappearingDefault: z.enum(DISAPPEARING_TIMER_VALUES).optional(),
   enterIsSend: z.boolean().optional(),
   fontSizeScale: z.number().min(0.8).max(1.4).optional(),
   wallpaperIndex: z.number().int().min(0).max(10).optional(),
-  chatLockPin: z.string().regex(/^\d{4}$/, 'PIN must be 4 digits').optional(),
   conversationTones: z.boolean().optional(),
   messageNotifications: z.boolean().optional(),
   groupNotifications: z.boolean().optional(),
@@ -41,6 +41,15 @@ export const updateSettingsSchema = z.object({
   appLock: z.boolean().optional(),
   autoDownloadWifi: z.boolean().optional(),
   autoDownloadCellular: z.boolean().optional(),
+});
+
+export const setChatLockPinSchema = z.object({
+  pin: z.string().regex(/^\d{4}$/, 'PIN must be exactly 4 digits'),
+  currentPin: z.string().regex(/^\d{4}$/).optional(),
+});
+
+export const verifyChatLockPinSchema = z.object({
+  pin: z.string().regex(/^\d{4}$/, 'PIN must be exactly 4 digits'),
 });
 
 export const linkDeviceSchema = z.object({

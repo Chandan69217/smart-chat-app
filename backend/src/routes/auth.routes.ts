@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import { prisma } from '../lib/prisma';
 import { signAccessToken } from '../lib/jwt';
+import { generateOtpCode, hashOtp, verifyOtpHash } from '../lib/crypto';
 import { env } from '../config/env';
 import { requireAuth, AuthRequest } from '../middleware/auth';
 import { validate } from '../middleware/validate';
@@ -11,29 +13,89 @@ import {
   presenceSchema,
 } from '../validators/auth.validators';
 import { smsService } from '../services/smsService';
-import { getSocketServer } from '../lib/socketHub';
+import {
+  emitPresenceToPermitted,
+  emitProfileToPermitted,
+} from '../utils/presence';
 import { AppError } from '../utils/appError';
 
 export const authRouter = Router();
+
+const MAX_OTP_ATTEMPTS = 5;
+const OTP_LOCK_MS = 15 * 60 * 1000;
+const OTP_TTL_MS = 5 * 60 * 1000;
 
 function normalizePhone(phone: string): string {
   const digits = phone.replace(/[^\d+]/g, '');
   return digits.startsWith('+') ? digits : `+${digits}`;
 }
 
+const requestOtpLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 5,
+  keyGenerator: (req) => `${req.ip}:${String(req.body?.phone ?? '')}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: 'RATE_LIMITED',
+    message: 'Too many OTP requests. Please wait a few minutes and try again.',
+  },
+});
+
+const verifyOtpLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 15,
+  keyGenerator: (req) => `${req.ip}:${String(req.body?.phone ?? '')}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: 'RATE_LIMITED',
+    message: 'Too many OTP verification attempts. Please wait and try again.',
+  },
+});
+
 authRouter.post(
   '/request-otp',
   validate({ body: requestOtpSchema }),
+  requestOtpLimiter,
   async (req, res, next) => {
     try {
       const phone = normalizePhone(req.body.phone);
-      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
-      const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000);
+      const existing = await prisma.user.findUnique({
+        where: { phone },
+        select: { otpLockedUntil: true },
+      });
+      if (existing?.otpLockedUntil && existing.otpLockedUntil > new Date()) {
+        throw new AppError(
+          429,
+          'Too many failed attempts. Please try again later.',
+          'OTP_LOCKED',
+        );
+      }
+
+      const otpCode = generateOtpCode();
+      const otpHash = hashOtp(phone, otpCode);
+      const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS);
 
       await prisma.user.upsert({
         where: { phone },
-        update: { otpCode, otpExpiresAt },
-        create: { phone, otpCode, otpExpiresAt, name: 'Candy User' },
+        update: {
+          otpCode: null,
+          otpHash,
+          otpAttempts: 0,
+          otpLockedUntil: null,
+          otpExpiresAt,
+        },
+        create: {
+          phone,
+          otpCode: null,
+          otpHash,
+          otpAttempts: 0,
+          otpExpiresAt,
+          name: 'Candy User',
+        },
       });
 
       const smsResult = await smsService.sendOtp(phone, otpCode);
@@ -42,8 +104,10 @@ authRouter.post(
         success: true,
         message: 'OTP sent successfully',
         provider: smsResult.provider,
-        expiresInSeconds: 300,
-        ...(env.DEV_RETURN_OTP ? { devOtp: otpCode } : {}),
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        ...(env.NODE_ENV !== 'production' && env.DEV_RETURN_OTP
+          ? { devOtp: otpCode }
+          : {}),
       });
     } catch (err) {
       next(err);
@@ -54,25 +118,63 @@ authRouter.post(
 authRouter.post(
   '/verify-otp',
   validate({ body: verifyOtpSchema }),
+  verifyOtpLimiter,
   async (req, res, next) => {
     try {
       const phone = normalizePhone(req.body.phone);
       const code = req.body.code as string;
 
       const user = await prisma.user.findUnique({ where: { phone } });
-      if (!user || !user.otpCode || !user.otpExpiresAt) {
+      if (!user || !user.otpHash || !user.otpExpiresAt) {
         throw new AppError(400, 'Please request a new OTP first', 'OTP_MISSING');
+      }
+      if (user.otpLockedUntil && user.otpLockedUntil > new Date()) {
+        throw new AppError(
+          429,
+          'Too many failed attempts. Please wait and request a new OTP.',
+          'OTP_LOCKED',
+        );
       }
       if (user.otpExpiresAt < new Date()) {
         throw new AppError(400, 'OTP has expired', 'OTP_EXPIRED');
       }
-      if (user.otpCode !== code) {
-        throw new AppError(400, 'Invalid OTP code', 'OTP_INVALID');
+
+      if (!verifyOtpHash(phone, code, user.otpHash)) {
+        const nextAttempts = user.otpAttempts + 1;
+        const locked = nextAttempts >= MAX_OTP_ATTEMPTS;
+        await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            otpAttempts: nextAttempts,
+            ...(locked
+              ? {
+                  otpHash: null,
+                  otpExpiresAt: null,
+                  otpLockedUntil: new Date(Date.now() + OTP_LOCK_MS),
+                }
+              : {}),
+          },
+        });
+        throw new AppError(
+          locked ? 429 : 400,
+          locked
+            ? 'Too many invalid attempts. Request a new OTP in 15 minutes.'
+            : 'Invalid OTP code',
+          locked ? 'OTP_LOCKED' : 'OTP_INVALID',
+        );
       }
 
       const updated = await prisma.user.update({
         where: { id: user.id },
-        data: { otpCode: null, otpExpiresAt: null, status: 'ONLINE', lastSeenAt: new Date() },
+        data: {
+          otpCode: null,
+          otpHash: null,
+          otpAttempts: 0,
+          otpLockedUntil: null,
+          otpExpiresAt: null,
+          status: 'ONLINE',
+          lastSeenAt: new Date(),
+        },
         select: {
           id: true,
           phone: true,
@@ -141,7 +243,7 @@ authRouter.post(
         data: { status: req.body.status, lastSeenAt: new Date() },
         select: { id: true, status: true, lastSeenAt: true },
       });
-      getSocketServer()?.emit('presence:update', updated);
+      await emitPresenceToPermitted(req.userId!, updated);
       res.json({ success: true, ...updated });
     } catch (err) {
       next(err);
@@ -155,11 +257,9 @@ authRouter.patch(
   validate({ body: updateProfileSchema }),
   async (req: AuthRequest, res, next) => {
     try {
-      const data = { ...req.body };
-      if (data.phone) data.phone = normalizePhone(data.phone);
       const user = await prisma.user.update({
         where: { id: req.userId! },
-        data,
+        data: req.body,
         select: {
           id: true,
           phone: true,
@@ -170,16 +270,15 @@ authRouter.patch(
         },
       });
 
-      // Keep referencing contact entries in sync with updated profile data.
       await prisma.contact.updateMany({
         where: { targetUserId: user.id },
         data: {
-          ...(data.bio !== undefined ? { about: user.bio } : {}),
-          ...(data.avatarUrl !== undefined ? { avatarUrl: user.avatarUrl } : {}),
+          ...(req.body.bio !== undefined ? { about: user.bio } : {}),
+          ...(req.body.avatarUrl !== undefined ? { avatarUrl: user.avatarUrl } : {}),
         },
       });
 
-      getSocketServer()?.emit('profile:updated', user);
+      await emitProfileToPermitted(user.id);
       res.json({ success: true, user });
     } catch (err) {
       next(err);

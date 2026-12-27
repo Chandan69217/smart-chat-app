@@ -73,7 +73,6 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
       await ref.read(currentUserProvider.notifier).updateProfile(
             name: name,
             bio: _bioController.text,
-            phone: phone.isNotEmpty ? phone : null,
             avatarPath: _avatarPath.isNotEmpty ? _avatarPath : null,
           );
       if (!mounted) return;
@@ -172,9 +171,19 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
           const SizedBox(height: 16),
           AppTextField(
             controller: _phoneController,
-            label: 'Phone Number',
+            label: 'Phone Number (verified)',
             hintText: '+919876543210',
-            keyboardType: TextInputType.phone,
+            readOnly: true,
+          ),
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Text(
+              'Phone number changes require OTP verification and cannot be edited directly here.',
+              style: context.textTheme.labelSmall?.copyWith(
+                color: palette.onSurfaceVariant,
+              ),
+            ),
           ),
           const SizedBox(height: 28),
           AppButton(

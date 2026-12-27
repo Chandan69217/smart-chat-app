@@ -198,7 +198,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                           ),
                           const SizedBox(width: 5),
                           Text(
-                            'End-to-end encrypted messaging',
+                            'Encrypted in transit · HTTPS/TLS',
                             style: Theme.of(context)
                                 .textTheme
                                 .labelSmall

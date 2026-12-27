@@ -56,7 +56,7 @@ class PrivacySlide extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(
-              'Your conversations are yours alone. With end-to-end encryption, not even Candy can read your messages.',
+              'Your conversations stay protected in transit over HTTPS/TLS. End-to-end encryption is planned for a future update.',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: palette.onSurfaceVariant,
@@ -74,7 +74,7 @@ class PrivacySlide extends StatelessWidget {
           TextButton(
             onPressed: () => showAppSnackBar(
               context,
-              'All messages use end-to-end encryption by default.',
+              'Messages and media are encrypted in transit over HTTPS/TLS.',
             ),
             child: Text(
               'Learn More',

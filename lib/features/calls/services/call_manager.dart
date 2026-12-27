@@ -1,7 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
-import 'package:flutter_ringtone_player/flutter_ringtone_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' hide MessageType;
 
@@ -11,129 +9,12 @@ import '../../../core/utils/app_formatters.dart';
 import '../../chats/models/chat_message.dart';
 import '../../chats/providers/chats_provider.dart';
 import '../models/call_record.dart';
+import '../models/call_state.dart';
 import '../providers/calls_provider.dart';
 import '../utils/call_log_codec.dart';
+import 'call_ringtone_service.dart';
 
-enum CallPhase {
-  idle,
-  outgoingCalling,
-  outgoingRinging,
-  incomingRinging,
-  connecting,
-  connected,
-  ended,
-}
-
-class CallState {
-  const CallState({
-    this.phase = CallPhase.idle,
-    this.callId,
-    this.peerId,
-    this.peerUserId,
-    this.peerName = '',
-    this.peerAvatar = '',
-    this.isVideo = false,
-    this.isIncoming = false,
-    this.muted = false,
-    this.speaker = false,
-    this.videoEnabled = false,
-    this.remoteVideoEnabled = false,
-    this.frontCamera = true,
-    this.durationSeconds = 0,
-    this.statusMessage,
-    this.localStreamReady = false,
-    this.remoteStreamReady = false,
-    this.isMinimized = false,
-  });
-
-  final CallPhase phase;
-  final String? callId;
-  final String? peerId;
-  final String? peerUserId;
-  final String peerName;
-  final String peerAvatar;
-  final bool isVideo;
-  final bool isIncoming;
-  final bool muted;
-  final bool speaker;
-  final bool videoEnabled;
-  final bool remoteVideoEnabled;
-  final bool frontCamera;
-  final int durationSeconds;
-  final String? statusMessage;
-  final bool localStreamReady;
-  final bool remoteStreamReady;
-  final bool isMinimized;
-
-  bool get isActive =>
-      phase != CallPhase.idle && phase != CallPhase.ended;
-
-  String get formattedDuration {
-    final m = (durationSeconds ~/ 60).toString().padLeft(2, '0');
-    final s = (durationSeconds % 60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
-
-  String get displayStatus {
-    if (statusMessage != null && statusMessage!.isNotEmpty) {
-      return statusMessage!;
-    }
-    return switch (phase) {
-      CallPhase.outgoingCalling => 'Calling...',
-      CallPhase.outgoingRinging => 'Ringing...',
-      CallPhase.incomingRinging =>
-        isVideo ? 'Incoming video call...' : 'Incoming voice call...',
-      CallPhase.connecting => 'Connecting...',
-      CallPhase.connected => formattedDuration,
-      CallPhase.ended => 'Call ended',
-      CallPhase.idle => '',
-    };
-  }
-
-  CallState copyWith({
-    CallPhase? phase,
-    String? callId,
-    String? peerId,
-    String? peerUserId,
-    String? peerName,
-    String? peerAvatar,
-    bool? isVideo,
-    bool? isIncoming,
-    bool? muted,
-    bool? speaker,
-    bool? videoEnabled,
-    bool? remoteVideoEnabled,
-    bool? frontCamera,
-    int? durationSeconds,
-    String? statusMessage,
-    bool clearStatus = false,
-    bool? localStreamReady,
-    bool? remoteStreamReady,
-    bool? isMinimized,
-  }) {
-    return CallState(
-      phase: phase ?? this.phase,
-      callId: callId ?? this.callId,
-      peerId: peerId ?? this.peerId,
-      peerUserId: peerUserId ?? this.peerUserId,
-      peerName: peerName ?? this.peerName,
-      peerAvatar: peerAvatar ?? this.peerAvatar,
-      isVideo: isVideo ?? this.isVideo,
-      isIncoming: isIncoming ?? this.isIncoming,
-      muted: muted ?? this.muted,
-      speaker: speaker ?? this.speaker,
-      videoEnabled: videoEnabled ?? this.videoEnabled,
-      remoteVideoEnabled: remoteVideoEnabled ?? this.remoteVideoEnabled,
-      frontCamera: frontCamera ?? this.frontCamera,
-      durationSeconds: durationSeconds ?? this.durationSeconds,
-      statusMessage:
-          clearStatus ? null : (statusMessage ?? this.statusMessage),
-      localStreamReady: localStreamReady ?? this.localStreamReady,
-      remoteStreamReady: remoteStreamReady ?? this.remoteStreamReady,
-      isMinimized: isMinimized ?? this.isMinimized,
-    );
-  }
-}
+export '../models/call_state.dart';
 
 /// Complete WebRTC Audio & Video Call Manager driven over Socket.IO signaling:
 /// ringing, accept/decline, mute, speakerphone, video on/off, flip camera,
@@ -149,8 +30,8 @@ class CallManager extends Notifier<CallState> {
   bool _remoteDescSet = false;
 
   Timer? _durationTimer;
-  Timer? _ringTimer;
   Timer? _timeoutTimer;
+  final CallRingtoneService _ringtone = CallRingtoneService();
   void Function(String route)? onNavigate;
 
   static const int ongoingNotificationId = 999111;
@@ -668,65 +549,16 @@ class CallManager extends Notifier<CallState> {
   }
 
   void _startRingAlert({bool isIncoming = false}) {
-    _ringTimer?.cancel();
-    _ringTimer = null;
-    try {
-      FlutterRingtonePlayer().stop();
-    } catch (_) {}
-
-    if (isIncoming) {
-      // Real looping phone ringtone for incoming audio & video calls.
-      try {
-        FlutterRingtonePlayer().playRingtone(
-          looping: true,
-          volume: 1.0,
-          asAlarm: false,
-        );
-      } catch (_) {}
-      HapticFeedback.heavyImpact();
-      _ringTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-        if (state.phase == CallPhase.incomingRinging) {
-          HapticFeedback.heavyImpact();
-        } else {
-          _stopRingAlert();
-        }
-      });
-      return;
-    }
-
-    // Real audible repeating calling tone for outgoing audio & video calls
-    // (SystemSound.alert is silent on most Android devices).
-    void playPulse() {
-      try {
-        FlutterRingtonePlayer().play(
-          android: AndroidSounds.notification,
-          ios: IosSounds.bell,
-          looping: false,
-          volume: 0.75,
-          asAlarm: false,
-        );
-      } catch (_) {}
-      HapticFeedback.lightImpact();
-    }
-
-    playPulse();
-    _ringTimer = Timer.periodic(const Duration(milliseconds: 2200), (_) {
-      if (state.phase == CallPhase.outgoingCalling ||
-          state.phase == CallPhase.outgoingRinging) {
-        playPulse();
-      } else {
-        _stopRingAlert();
-      }
-    });
+    _ringtone.start(
+      isIncoming: isIncoming,
+      shouldContinue: () => isIncoming
+          ? state.phase == CallPhase.incomingRinging
+          : (state.phase == CallPhase.outgoingCalling ||
+              state.phase == CallPhase.outgoingRinging),
+    );
   }
 
-  void _stopRingAlert() {
-    _ringTimer?.cancel();
-    _ringTimer = null;
-    try {
-      FlutterRingtonePlayer().stop();
-    } catch (_) {}
-  }
+  void _stopRingAlert() => _ringtone.stop();
 
   void _startTimeoutTimer(String callId, {required bool isIncoming}) {
     _timeoutTimer?.cancel();

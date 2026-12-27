@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/constants/disappearing_timers.dart';
 import '../../../core/extensions/context_extensions.dart';
 import '../../../core/widgets/app_avatar.dart';
 import '../../contacts/providers/contacts_provider.dart';
@@ -133,12 +134,16 @@ class PrivacySettingsScreen extends ConsumerWidget {
             children: [
               ListTile(
                 title: const Text('Default message timer'),
-                subtitle: Text(settings.disappearingMessages),
+                subtitle: Text(
+                  disappearingTimerLabel(settings.disappearingMessages),
+                ),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
-                  const options = ['Off', '24 hours', '7 days', '90 days'];
-                  final idx = options.indexOf(settings.disappearingMessages);
-                  final next = options[(idx + 1) % options.length];
+                  final idx = kDisappearingTimerValues.indexOf(
+                    settings.disappearingMessages,
+                  );
+                  final next = kDisappearingTimerValues[
+                      (idx + 1) % kDisappearingTimerValues.length];
                   ref
                       .read(appSettingsProvider.notifier)
                       .update((s) => s.copyWith(disappearingMessages: next));

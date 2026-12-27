@@ -14,6 +14,7 @@ import '../../settings/providers/settings_provider.dart';
 import '../models/chat_thread.dart';
 import '../providers/chats_provider.dart';
 import '../widgets/chat_list_tile.dart';
+import '../widgets/chat_lock_dialogs.dart';
 import '../widgets/new_chat_sheet.dart';
 
 /// Complete WhatsApp-style Chats inbox with filters, archived chats,
@@ -31,47 +32,9 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
   bool _showArchived = false;
   bool _lockedUnlocked = false;
 
-  void _promptUnlockLockedChats() {
-    final pinCtrl = TextEditingController();
-    final expectedPin = ref.read(appSettingsProvider).chatLockPin;
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Locked Chats'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Enter your 4-digit PIN (default: 1234) to unlock.'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: pinCtrl,
-              keyboardType: TextInputType.number,
-              maxLength: 4,
-              obscureText: true,
-              decoration: const InputDecoration(hintText: '••••'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () {
-              if (pinCtrl.text.trim() == expectedPin) {
-                setState(() => _lockedUnlocked = true);
-                Navigator.pop(ctx);
-              } else {
-                showAppSnackBar(context, 'Incorrect PIN', isError: true);
-              }
-            },
-            child: const Text('Unlock'),
-          ),
-        ],
-      ),
-    );
+  Future<void> _promptUnlockLockedChats() async {
+    final ok = await promptUnlockLockedChats(context, ref);
+    if (ok && mounted) setState(() => _lockedUnlocked = true);
   }
 
   @override
@@ -138,9 +101,15 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
                 color: palette.secondary,
               ),
               title: Text(thread.isLocked ? 'Unlock chat' : 'Lock chat'),
-              onTap: () {
-                ref.read(chatsProvider.notifier).toggleLock(thread.id);
+              onTap: () async {
                 Navigator.pop(ctx);
+                if (!thread.isLocked &&
+                    !ref.read(appSettingsProvider).hasChatLockPin) {
+                  final ok = await promptSetChatLockPin(context, ref);
+                  if (!ok || !mounted) return;
+                }
+                ref.read(chatsProvider.notifier).toggleLock(thread.id);
+                if (!mounted) return;
                 showAppSnackBar(
                   context,
                   thread.isLocked ? 'Chat unlocked' : 'Moved to Locked Chats',

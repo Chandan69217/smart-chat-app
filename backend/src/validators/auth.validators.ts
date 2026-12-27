@@ -29,13 +29,15 @@ export const verifyOtpSchema = z.object({
     .regex(/^\d{6}$/, 'OTP code must be exactly 6 digits'),
 });
 
-export const updateProfileSchema = z.object({
-  name: z.string().trim().min(1).max(60).optional(),
-  bio: z.string().trim().max(240).optional(),
-  phone: phoneSchema.optional(),
-  avatarUrl: z.string().trim().max(500).optional(),
-  status: z.enum(['ONLINE', 'AWAY', 'BUSY', 'OFFLINE']).optional(),
-});
+// Phone changes are intentionally disallowed here — they require a dedicated OTP flow.
+export const updateProfileSchema = z
+  .object({
+    name: z.string().trim().min(1).max(60).optional(),
+    bio: z.string().trim().max(240).optional(),
+    avatarUrl: z.string().trim().max(500).optional(),
+    status: z.enum(['ONLINE', 'AWAY', 'BUSY', 'OFFLINE']).optional(),
+  })
+  .strict();
 
 export const presenceSchema = z.object({
   status: z.enum(['ONLINE', 'AWAY', 'BUSY', 'OFFLINE']),

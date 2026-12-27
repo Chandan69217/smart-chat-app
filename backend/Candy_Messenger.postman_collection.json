@@ -1,0 +1,745 @@
+{
+  "info": {
+    "name": "Candy Messenger Backend API",
+    "description": "Complete Postman Collection v2.1 covering all 52 REST endpoints for Candy Messenger (Node.js, Express, Prisma MySQL, Socket.IO). Verify OTP automatically saves {{token}}.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://skillfonder.com" },
+    { "key": "socketUrl", "value": "wss://skillfonder.com" },
+    { "key": "token", "value": "" },
+    { "key": "threadId", "value": "" },
+    { "key": "messageId", "value": "" },
+    { "key": "contactId", "value": "" },
+    { "key": "statusId", "value": "" },
+    { "key": "channelId", "value": "" },
+    { "key": "deviceId", "value": "" },
+    { "key": "notificationId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/health"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Request OTP",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/auth/request-otp",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"+919876543210\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Verify OTP (Auto-saves token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.token) {",
+                  "  pm.collectionVariables.set('token', res.token);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/auth/verify-otp",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"+919876543210\",\n  \"code\": \"123456\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Get Current User (Me)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/auth/me"
+          }
+        },
+        {
+          "name": "Update Profile (Me)",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/auth/me",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Chandan\",\n  \"bio\": \"Hey there! I am using Candy Messenger.\",\n  \"phone\": \"+919876543210\",\n  \"avatarUrl\": \"https://example.com/avatar.png\",\n  \"status\": \"ONLINE\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Update Presence",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/auth/presence",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ONLINE\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Contacts",
+      "item": [
+        {
+          "name": "List Contacts",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/contacts?q=",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "contacts"],
+              "query": [{ "key": "q", "value": "" }]
+            }
+          }
+        },
+        {
+          "name": "Sync Phone Contacts",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/contacts/sync",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contacts\": [\n    { \"name\": \"Rahul\", \"phone\": \"+919876543211\" },\n    { \"name\": \"Priya\", \"phone\": \"9876543212\" }\n  ]\n}"
+            }
+          }
+        },
+        {
+          "name": "Invite Contact (Dummy SMS)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/contacts/invite",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"+919876543219\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Create / Upsert Contact",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/contacts",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Maya Lin\",\n  \"phone\": \"+919876543215\",\n  \"about\": \"Hey there! I am using Candy Messenger.\",\n  \"isPinned\": false\n}"
+            }
+          }
+        },
+        {
+          "name": "Get Contact By ID",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/contacts/{{contactId}}"
+          }
+        },
+        {
+          "name": "Block Contact",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/contacts/{{contactId}}/block"
+          }
+        },
+        {
+          "name": "Unblock Contact",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/contacts/{{contactId}}/block"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Chats & Messages",
+      "item": [
+        {
+          "name": "List Chats",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/chats"
+          }
+        },
+        {
+          "name": "Get Starred Messages",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/chats/starred"
+          }
+        },
+        {
+          "name": "Get Shared Content",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/chats/shared?threadId=",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "chats", "shared"],
+              "query": [{ "key": "threadId", "value": "" }]
+            }
+          }
+        },
+        {
+          "name": "Create or Get Direct Chat",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/direct",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contactId\": \"{{contactId}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Create Group Chat",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/group",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Weekend Squad\",\n  \"memberIds\": [\"USER_ID_1\", \"USER_ID_2\"]\n}"
+            }
+          }
+        },
+        {
+          "name": "Send Broadcast",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/broadcast",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recipientContactIds\": [\"{{contactId}}\"],\n  \"text\": \"Hello everyone!\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Update Chat Flags (Pin/Mute/Archive/Lock)",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/flags",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"isPinned\": true,\n  \"isMuted\": false,\n  \"isArchived\": false,\n  \"isLocked\": false,\n  \"disappearingTimer\": \"Off\",\n  \"pinnedMessageId\": null\n}"
+            }
+          }
+        },
+        {
+          "name": "Mark Chat As Read",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/read"
+          }
+        },
+        {
+          "name": "Delete Chat Thread",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/chats/{{threadId}}"
+          }
+        },
+        {
+          "name": "Get Messages in Thread",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/messages"
+          }
+        },
+        {
+          "name": "Send Message (TEXT / MEDIA / POLL / EVENT / etc.)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/messages",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"TEXT\",\n  \"text\": \"Hello from Postman!\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Edit Message",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/messages/{{messageId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Edited message text\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Delete Message",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/messages/{{messageId}}"
+          }
+        },
+        {
+          "name": "Toggle Reaction",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/messages/{{messageId}}/reactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"emoji\": \"❤️\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Toggle Star Message",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/messages/{{messageId}}/star"
+          }
+        },
+        {
+          "name": "Vote in Poll",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/messages/{{messageId}}/vote",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"optionId\": \"opt_1\"\n}"
+            }
+          }
+        },
+        {
+          "name": "RSVP to Event",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/messages/{{messageId}}/rsvp",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rsvp\": \"going\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Forward Message",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/chats/{{threadId}}/messages/{{messageId}}/forward",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"targetThreadId\": \"TARGET_THREAD_ID\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Calls",
+      "item": [
+        {
+          "name": "List Call History",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/calls"
+          }
+        },
+        {
+          "name": "Log Call Record",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/calls",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"calleeId\": \"USER_ID\",\n  \"contactName\": \"Maya Lin\",\n  \"isVideo\": false,\n  \"direction\": \"OUTGOING\",\n  \"durationLabel\": \"02:14\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Create Call Link",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/calls/link"
+          }
+        },
+        {
+          "name": "Clear Call History",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/calls"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Status",
+      "item": [
+        {
+          "name": "List Visible Statuses (Mutual Contacts)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/status"
+          }
+        },
+        {
+          "name": "Create Status Update",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Good morning everyone!\",\n  \"bgStartHex\": \"#FF4D8D\",\n  \"bgEndHex\": \"#7B61FF\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Mark Status Viewed",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/status/{{statusId}}/view"
+          }
+        },
+        {
+          "name": "Like Status",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/status/{{statusId}}/like"
+          }
+        },
+        {
+          "name": "Delete Status",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/status/{{statusId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Channels",
+      "item": [
+        {
+          "name": "List Channels",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/channels"
+          }
+        },
+        {
+          "name": "Toggle Follow Channel",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/channels/{{channelId}}/follow"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Settings",
+      "item": [
+        {
+          "name": "Get Settings & Linked Devices",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/settings"
+          }
+        },
+        {
+          "name": "Update Settings",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/settings",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lastSeenVisibility\": \"CONTACTS\",\n  \"profilePhotoVisibility\": \"EVERYONE\",\n  \"aboutVisibility\": \"CONTACTS\",\n  \"readReceipts\": true,\n  \"disappearingDefault\": \"Off\",\n  \"messageNotifications\": true,\n  \"groupNotifications\": true,\n  \"callRingtone\": true,\n  \"vibrate\": true,\n  \"showPreviews\": true\n}"
+            }
+          }
+        },
+        {
+          "name": "Link Device",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/settings/devices",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Chrome Desktop\",\n  \"platform\": \"Web\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Remove Linked Device",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/settings/devices/{{deviceId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notifications",
+      "item": [
+        {
+          "name": "List Notifications",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/notifications"
+          }
+        },
+        {
+          "name": "Mark Notification Read",
+          "request": {
+            "method": "PATCH",
+            "url": "{{baseUrl}}/api/notifications/{{notificationId}}/read"
+          }
+        },
+        {
+          "name": "Mark All Notifications Read",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/notifications/read-all"
+          }
+        },
+        {
+          "name": "Delete Notification",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/notifications/{{notificationId}}"
+          }
+        },
+        {
+          "name": "Register Push Token",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/notifications/push-token",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"FCM_OR_APNS_DEVICE_TOKEN_STRING\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send Test Notification",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{baseUrl}}/api/notifications/test",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Candy Messenger\",\n  \"body\": \"Testing live notification!\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Socket.IO",
+      "description": "In Postman, open New -> Socket.IO, connect to {{socketUrl}} (or http://localhost:4000 locally) with Auth payload { \"token\": \"{{token}}\" }. The HTTP request below tests that the Socket.IO endpoint is reachable.",
+      "item": [
+        {
+          "name": "Socket.IO Handshake Check (HTTP Polling)",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/socket.io/?EIO=4&transport=polling",
+              "host": ["{{baseUrl}}"],
+              "path": ["socket.io", ""],
+              "query": [
+                { "key": "EIO", "value": "4" },
+                { "key": "transport", "value": "polling" }
+              ]
+            },
+            "description": "Verifies Socket.IO server responds (should return Engine.IO handshake starting with 0{\"sid\":...})."
+          }
+        },
+        {
+          "name": "Socket.IO WebSocket URL (Reference)",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": {
+              "raw": "{{socketUrl}}/socket.io/?EIO=4&transport=websocket",
+              "host": ["{{socketUrl}}"],
+              "path": ["socket.io", ""],
+              "query": [
+                { "key": "EIO", "value": "4" },
+                { "key": "transport", "value": "websocket" }
+              ]
+            },
+            "description": "Connect in Postman using New -> Socket.IO with URL {{socketUrl}} and handshake auth { \"token\": \"{{token}}\" }."
+          }
+        }
+      ]
+    }
+  ],
+  "socketIO": {
+    "url": "{{socketUrl}}",
+    "localUrl": "ws://localhost:4000",
+    "websocketEndpoint": "{{socketUrl}}/socket.io/?EIO=4&transport=websocket",
+    "pollingEndpoint": "{{baseUrl}}/socket.io/?EIO=4&transport=polling",
+    "transports": ["websocket", "polling"],
+    "auth": {
+      "token": "{{token}}"
+    },
+    "clientToServerEvents": [
+      {
+        "event": "presence:set",
+        "payload": { "status": "ONLINE" },
+        "notes": "Values: ONLINE | OFFLINE | AWAY | BUSY"
+      },
+      {
+        "event": "thread:join",
+        "payload": "{{threadId}}"
+      },
+      {
+        "event": "thread:leave",
+        "payload": "{{threadId}}"
+      },
+      {
+        "event": "typing:start",
+        "payload": "{{threadId}}"
+      },
+      {
+        "event": "typing:stop",
+        "payload": "{{threadId}}"
+      },
+      {
+        "event": "call:invite",
+        "payload": {
+          "to": "TARGET_USER_OR_CONTACT_OR_THREAD_ID",
+          "callId": "UNIQUE_CALL_ID",
+          "isVideo": false,
+          "callerName": "Chandan",
+          "callerAvatar": ""
+        }
+      },
+      {
+        "event": "call:ringing",
+        "payload": { "to": "CALLER_USER_ID", "callId": "UNIQUE_CALL_ID" }
+      },
+      {
+        "event": "call:accept",
+        "payload": { "to": "CALLER_USER_ID", "callId": "UNIQUE_CALL_ID" }
+      },
+      {
+        "event": "call:reject",
+        "payload": { "to": "CALLER_USER_ID", "callId": "UNIQUE_CALL_ID" }
+      },
+      {
+        "event": "call:busy",
+        "payload": { "to": "CALLER_USER_ID", "callId": "UNIQUE_CALL_ID" }
+      },
+      {
+        "event": "call:end",
+        "payload": {
+          "to": "PEER_USER_ID",
+          "callId": "UNIQUE_CALL_ID",
+          "missed": false,
+          "isVideo": false
+        }
+      },
+      {
+        "event": "call:toggle-video",
+        "payload": {
+          "to": "PEER_USER_ID",
+          "callId": "UNIQUE_CALL_ID",
+          "enabled": true
+        }
+      },
+      {
+        "event": "call:offer",
+        "payload": {
+          "to": "CALLEE_USER_ID",
+          "callId": "UNIQUE_CALL_ID",
+          "isVideo": true,
+          "sdp": { "type": "offer", "sdp": "..." }
+        }
+      },
+      {
+        "event": "call:answer",
+        "payload": {
+          "to": "CALLER_USER_ID",
+          "callId": "UNIQUE_CALL_ID",
+          "sdp": { "type": "answer", "sdp": "..." }
+        }
+      },
+      {
+        "event": "call:ice",
+        "payload": {
+          "to": "PEER_USER_ID",
+          "callId": "UNIQUE_CALL_ID",
+          "candidate": { "candidate": "...", "sdpMid": "0", "sdpMLineIndex": 0 }
+        }
+      }
+    ],
+    "serverToClientEvents": [
+      { "event": "presence:update", "payload": { "id": "USER_ID", "status": "ONLINE", "lastSeenAt": "ISO_DATE" } },
+      { "event": "profile:updated", "payload": { "id": "USER_ID", "name": "Chandan", "bio": "...", "avatarUrl": "..." } },
+      { "event": "typing:update", "payload": { "threadId": "{{threadId}}", "userId": "USER_ID", "isTyping": true } },
+      { "event": "message:new", "payload": { "id": "{{messageId}}", "threadId": "{{threadId}}", "text": "..." } },
+      { "event": "message:updated", "payload": { "id": "{{messageId}}", "text": "..." } },
+      { "event": "message:deleted", "payload": { "id": "{{messageId}}" } },
+      { "event": "message:reactions", "payload": { "messageId": "{{messageId}}", "reactions": [] } },
+      { "event": "notification:new", "payload": { "id": "{{notificationId}}", "type": "MESSAGE", "title": "...", "body": "...", "data": {} } },
+      { "event": "call:resolved", "payload": { "callId": "UNIQUE_CALL_ID", "targetUserId": "USER_ID", "isOnline": true } },
+      { "event": "call:incoming", "payload": { "callId": "UNIQUE_CALL_ID", "from": "CALLER_USER_ID", "callerName": "...", "callerAvatar": "", "isVideo": false } },
+      { "event": "call:ringing", "payload": { "from": "CALLEE_USER_ID", "callId": "UNIQUE_CALL_ID" } },
+      { "event": "call:accept", "payload": { "from": "CALLEE_USER_ID", "callId": "UNIQUE_CALL_ID" } },
+      { "event": "call:reject", "payload": { "from": "CALLEE_USER_ID", "callId": "UNIQUE_CALL_ID" } },
+      { "event": "call:busy", "payload": { "from": "CALLEE_USER_ID", "callId": "UNIQUE_CALL_ID" } },
+      { "event": "call:unavailable", "payload": { "callId": "UNIQUE_CALL_ID", "reason": "No answer" } },
+      { "event": "call:end", "payload": { "from": "PEER_USER_ID", "callId": "UNIQUE_CALL_ID" } },
+      { "event": "call:toggle-video", "payload": { "from": "PEER_USER_ID", "callId": "UNIQUE_CALL_ID", "enabled": true } },
+      { "event": "call:offer", "payload": { "from": "CALLER_USER_ID", "callId": "UNIQUE_CALL_ID", "isVideo": true, "sdp": {} } },
+      { "event": "call:answer", "payload": { "from": "CALLEE_USER_ID", "callId": "UNIQUE_CALL_ID", "sdp": {} } },
+      { "event": "call:ice", "payload": { "from": "PEER_USER_ID", "callId": "UNIQUE_CALL_ID", "candidate": {} } }
+    ]
+  }
+}

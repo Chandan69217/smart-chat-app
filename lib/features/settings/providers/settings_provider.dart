@@ -1,6 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/constants/disappearing_timers.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/network/upload_service.dart';
+import '../../../core/services/secure_storage_service.dart';
 
 enum PrivacyVisibility {
   everyone('Everyone'),
@@ -35,7 +38,7 @@ class AppSettingsState {
     this.enterIsSend = false,
     this.fontSizeScale = 1.0,
     this.wallpaperIndex = 0,
-    this.chatLockPin = '1234',
+    this.hasChatLockPin = false,
     this.conversationTones = true,
     this.messageNotifications = true,
     this.groupNotifications = true,
@@ -58,7 +61,7 @@ class AppSettingsState {
   final bool enterIsSend;
   final double fontSizeScale;
   final int wallpaperIndex;
-  final String chatLockPin;
+  final bool hasChatLockPin;
   final bool conversationTones;
   final bool messageNotifications;
   final bool groupNotifications;
@@ -81,7 +84,7 @@ class AppSettingsState {
     bool? enterIsSend,
     double? fontSizeScale,
     int? wallpaperIndex,
-    String? chatLockPin,
+    bool? hasChatLockPin,
     bool? conversationTones,
     bool? messageNotifications,
     bool? groupNotifications,
@@ -104,7 +107,7 @@ class AppSettingsState {
       enterIsSend: enterIsSend ?? this.enterIsSend,
       fontSizeScale: fontSizeScale ?? this.fontSizeScale,
       wallpaperIndex: wallpaperIndex ?? this.wallpaperIndex,
-      chatLockPin: chatLockPin ?? this.chatLockPin,
+      hasChatLockPin: hasChatLockPin ?? this.hasChatLockPin,
       conversationTones: conversationTones ?? this.conversationTones,
       messageNotifications: messageNotifications ?? this.messageNotifications,
       groupNotifications: groupNotifications ?? this.groupNotifications,
@@ -132,16 +135,22 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
     final s = json['settings'] as Map<String, dynamic>?;
     if (s == null) return;
     final devicesRaw = (s['linkedDevices'] as List<dynamic>? ?? []);
+    final hasPin = s['hasChatLockPin'] as bool? ?? false;
+    ref.read(secureStorageProvider).writeHasChatLockPin(hasPin).catchError((_) {});
     state = AppSettingsState(
       lastSeen: _parseVis(s['lastSeenVisibility'] as String?),
       profilePhoto: _parseVis(s['profilePhotoVisibility'] as String?),
       about: _parseVis(s['aboutVisibility'] as String?),
       readReceipts: s['readReceipts'] as bool? ?? true,
-      disappearingMessages: s['disappearingDefault'] as String? ?? 'Off',
+      disappearingMessages: kDisappearingTimerValues.contains(
+        s['disappearingDefault'] as String?,
+      )
+          ? (s['disappearingDefault'] as String)
+          : 'Off',
       enterIsSend: s['enterIsSend'] as bool? ?? false,
       fontSizeScale: (s['fontSizeScale'] as num?)?.toDouble() ?? 1.0,
       wallpaperIndex: (s['wallpaperIndex'] as num?)?.toInt() ?? 0,
-      chatLockPin: s['chatLockPin'] as String? ?? '1234',
+      hasChatLockPin: hasPin,
       conversationTones: s['conversationTones'] as bool? ?? true,
       messageNotifications: s['messageNotifications'] as bool? ?? true,
       groupNotifications: s['groupNotifications'] as bool? ?? true,
@@ -178,7 +187,6 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
         'enterIsSend': next.enterIsSend,
         'fontSizeScale': next.fontSizeScale,
         'wallpaperIndex': next.wallpaperIndex,
-        'chatLockPin': next.chatLockPin,
         'conversationTones': next.conversationTones,
         'messageNotifications': next.messageNotifications,
         'groupNotifications': next.groupNotifications,
@@ -193,22 +201,40 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
     }
   }
 
-  void clearCache() => state = state.copyWith(cacheSizeMb: 0.0);
-
-  void linkDevice(String name, String platform) {
-    final temp = LinkedDevice(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
-      name: name,
-      platform: platform,
-      lastActive: 'Active now',
+  Future<void> setChatLockPin(String pin) async {
+    await ref.read(apiClientProvider).post(
+      '/settings/chat-lock-pin',
+      body: {'pin': pin},
     );
-    state = state.copyWith(linkedDevices: [temp, ...state.linkedDevices]);
-    if (ref.read(authTokenProvider) != null) {
-      ref.read(apiClientProvider).post('/settings/devices', body: {
-        'name': name,
-        'platform': platform,
-      }).then((_) => refresh()).catchError((_) {});
+    await ref.read(secureStorageProvider).writeHasChatLockPin(true);
+    state = state.copyWith(hasChatLockPin: true);
+  }
+
+  Future<bool> verifyChatLockPin(String pin) async {
+    try {
+      final res = await ref.read(apiClientProvider).post(
+        '/settings/chat-lock-pin/verify',
+        body: {'pin': pin},
+      );
+      return res['valid'] as bool? ?? false;
+    } on ApiException {
+      return false;
     }
+  }
+
+  Future<double> clearCache() async {
+    final freedMb = await ref.read(uploadServiceProvider).clearCache();
+    state = state.copyWith(cacheSizeMb: 0.0);
+    return freedMb;
+  }
+
+  /// Device linking is intentionally disabled until Phase 5 QR/key verification.
+  Future<void> linkDevice(String name, String platform) {
+    throw const ApiException(
+      501,
+      'QR device linking is coming in a future security update.',
+      code: 'NOT_IMPLEMENTED',
+    );
   }
 
   void removeDevice(String id) {

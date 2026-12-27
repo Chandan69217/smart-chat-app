@@ -5,8 +5,8 @@ import '../../../core/utils/app_formatters.dart';
 import '../models/chat_message.dart';
 import '../models/chat_thread.dart';
 import '../repositories/chat_repository.dart';
-
-enum ChatFilter { all, unread, groups, starred }
+import 'chats_socket_handlers.dart';
+export 'chats_filters_provider.dart';
 
 final chatRepositoryProvider = Provider<ChatRepository>(
   (ref) => ChatRepository(ref.read(apiClientProvider)),
@@ -63,6 +63,66 @@ class ChatsNotifier extends Notifier<List<ChatThread>> {
       for (final t in state)
         if (t.id == threadId) t.copyWith(messages: messages) else t,
     ];
+  }
+
+  /// Applies a live `message:new` Socket.IO event without refetching the whole list.
+  void handleSocketMessageNew(Map<String, dynamic> payload) {
+    final threadId = payload['threadId'] as String?;
+    if (threadId == null || threadId.isEmpty) return;
+    if (!state.any((t) => t.id == threadId)) {
+      refresh().catchError((_) {});
+      return;
+    }
+    final message = _repo.parseMessage(payload);
+    state = applyIncomingMessageEvent(
+      state,
+      threadId: threadId,
+      message: message,
+    );
+  }
+
+  /// Applies a live `message:updated` Socket.IO event (edit, poll vote, RSVP).
+  void handleSocketMessageUpdated(Map<String, dynamic> payload) {
+    final threadId = payload['threadId'] as String?;
+    if (threadId == null || threadId.isEmpty) return;
+    final message = _repo.parseMessage(payload);
+    state = applyMessageUpdatedEvent(
+      state,
+      threadId: threadId,
+      message: message,
+    );
+  }
+
+  /// Applies a live `message:deleted` Socket.IO event (delete for everyone).
+  void handleSocketMessageDeleted(Map<String, dynamic> payload) {
+    final threadId = payload['threadId'] as String?;
+    final messageId = payload['id'] as String?;
+    if (threadId == null || messageId == null) return;
+    state = applyMessageDeletedEvent(
+      state,
+      threadId: threadId,
+      messageId: messageId,
+    );
+  }
+
+  /// Applies a live `message:reactions` Socket.IO event.
+  void handleSocketMessageReactions(Map<String, dynamic> payload) {
+    final threadId = payload['threadId'] as String?;
+    final messageId = payload['messageId'] as String?;
+    final raw = payload['reactions'];
+    if (threadId == null || messageId == null || raw is! Map) return;
+    final reactions = <String, int>{};
+    raw.forEach((k, v) {
+      if (v is num && v.toInt() > 0) {
+        reactions[k.toString()] = v.toInt();
+      }
+    });
+    state = applyMessageReactionsEvent(
+      state,
+      threadId: threadId,
+      messageId: messageId,
+      reactions: reactions,
+    );
   }
 
   void markAsRead(String threadId) {
@@ -436,7 +496,9 @@ class ChatsNotifier extends Notifier<List<ChatThread>> {
           thread,
     ];
     if (ref.read(authTokenProvider) != null) {
-      _repo.deleteMessage(threadId, messageId).catchError((_) {});
+      _repo
+          .deleteMessage(threadId, messageId, forEveryone: forEveryone)
+          .catchError((_) {});
     }
   }
 
@@ -546,75 +608,3 @@ class ChatsNotifier extends Notifier<List<ChatThread>> {
 final chatsProvider = NotifierProvider<ChatsNotifier, List<ChatThread>>(
   ChatsNotifier.new,
 );
-
-class ChatSearchNotifier extends Notifier<String> {
-  @override
-  String build() => '';
-
-  void update(String value) => state = value;
-}
-
-final chatSearchProvider = NotifierProvider<ChatSearchNotifier, String>(
-  ChatSearchNotifier.new,
-);
-
-class ChatFilterNotifier extends Notifier<ChatFilter> {
-  @override
-  ChatFilter build() => ChatFilter.all;
-
-  void setFilter(ChatFilter filter) => state = filter;
-}
-
-final chatFilterProvider = NotifierProvider<ChatFilterNotifier, ChatFilter>(
-  ChatFilterNotifier.new,
-);
-
-final filteredChatsProvider = Provider<List<ChatThread>>((ref) {
-  final threads = ref.watch(chatsProvider);
-  final query = ref.watch(chatSearchProvider).trim().toLowerCase();
-  final filter = ref.watch(chatFilterProvider);
-
-  final list = threads.where((t) {
-    if (t.isArchived || t.isLocked) return false;
-    final matchesQuery = query.isEmpty ||
-        t.name.toLowerCase().contains(query) ||
-        t.lastMessage.toLowerCase().contains(query);
-    if (!matchesQuery) return false;
-    return switch (filter) {
-      ChatFilter.all => true,
-      ChatFilter.unread => t.unreadCount > 0,
-      ChatFilter.groups => t.isGroup,
-      ChatFilter.starred => t.hasStarredMessages,
-    };
-  }).toList();
-
-  list.sort((a, b) {
-    if (a.isPinned == b.isPinned) return 0;
-    return a.isPinned ? -1 : 1;
-  });
-  return list;
-});
-
-final archivedChatsProvider = Provider<List<ChatThread>>((ref) {
-  return ref
-      .watch(chatsProvider)
-      .where((t) => t.isArchived && !t.isLocked)
-      .toList();
-});
-
-final lockedChatsProvider = Provider<List<ChatThread>>((ref) {
-  return ref.watch(chatsProvider).where((t) => t.isLocked).toList();
-});
-
-final allStarredMessagesProvider =
-    Provider<List<({ChatThread thread, ChatMessage message})>>((ref) {
-  final results = <({ChatThread thread, ChatMessage message})>[];
-  for (final thread in ref.watch(chatsProvider)) {
-    for (final msg in thread.messages) {
-      if (msg.isStarred && !msg.isDeleted) {
-        results.add((thread: thread, message: msg));
-      }
-    }
-  }
-  return results;
-});

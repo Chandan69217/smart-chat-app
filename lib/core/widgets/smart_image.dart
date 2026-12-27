@@ -2,12 +2,14 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../extensions/context_extensions.dart';
+import '../network/upload_service.dart';
 
-/// Displays an image from any source: network URL (`http`/`https`),
-/// bundled asset (`assets/...`), or local picked file path.
-class SmartImage extends StatelessWidget {
+/// Displays an image from any source: authenticated `/api/uploads/:id` URLs
+/// (cached locally), public network URLs, bundled assets, or local file paths.
+class SmartImage extends ConsumerWidget {
   const SmartImage({
     super.key,
     required this.path,
@@ -24,7 +26,7 @@ class SmartImage extends StatelessWidget {
   final IconData fallbackIcon;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final palette = context.palette;
     final fallback = Container(
       width: width,
@@ -41,13 +43,31 @@ class SmartImage extends StatelessWidget {
     final src = path?.trim() ?? '';
     if (src.isEmpty) return fallback;
 
+    final uploader = ref.read(uploadServiceProvider);
+    if (uploader.isProtectedUploadUrl(src)) {
+      return FutureBuilder<File?>(
+        future: uploader.downloadToCache(src),
+        builder: (context, snap) {
+          final cached = snap.data;
+          if (cached == null) return fallback;
+          return Image.file(
+            cached,
+            width: width,
+            height: height,
+            fit: fit,
+            errorBuilder: (_, _, _) => fallback,
+          );
+        },
+      );
+    }
+
     if (src.startsWith('http://') || src.startsWith('https://')) {
       return Image.network(
         src,
         width: width,
         height: height,
         fit: fit,
-        errorBuilder: (_, __, ___) => fallback,
+        errorBuilder: (_, _, _) => fallback,
       );
     }
 
@@ -57,7 +77,7 @@ class SmartImage extends StatelessWidget {
         width: width,
         height: height,
         fit: fit,
-        errorBuilder: (_, __, ___) => fallback,
+        errorBuilder: (_, _, _) => fallback,
       );
     }
 
@@ -67,7 +87,7 @@ class SmartImage extends StatelessWidget {
         width: width,
         height: height,
         fit: fit,
-        errorBuilder: (_, __, ___) => fallback,
+        errorBuilder: (_, _, _) => fallback,
       );
     }
 

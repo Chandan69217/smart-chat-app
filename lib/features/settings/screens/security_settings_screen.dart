@@ -35,14 +35,14 @@ class SecuritySettingsScreen extends ConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'End-to-End Encryption',
+                        'Encrypted in Transit',
                         style: context.textTheme.titleMedium?.copyWith(
                           color: palette.onSecondaryFixed,
                         ),
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Your messages, calls, status updates, and media stay private between you and your contacts.',
+                        'Your messages, calls, status updates, and media are encrypted in transit over HTTPS/TLS. End-to-end encryption is planned for a future update.',
                         style: context.textTheme.bodySmall?.copyWith(
                           color: palette.onSecondaryFixed
                               .withValues(alpha: 0.8),

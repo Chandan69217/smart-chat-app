@@ -266,7 +266,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
                               ),
                               SizedBox(width: 5),
                               Text(
-                                'End-to-end encrypted',
+                                'Encrypted in transit',
                                 style: TextStyle(
                                   color: Colors.white,
                                   fontSize: 11,

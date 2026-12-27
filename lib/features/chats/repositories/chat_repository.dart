@@ -22,7 +22,7 @@ class ChatRepository {
     final json = await _api.get('/chats/$threadId/messages');
     final rawList = (json['messages'] as List<dynamic>? ?? []);
     return rawList
-        .map((e) => _parseMessage(e as Map<String, dynamic>))
+        .map((e) => parseMessage(e as Map<String, dynamic>))
         .toList();
   }
 
@@ -71,7 +71,7 @@ class ChatRepository {
       if (msg.stickerLabel != null) 'stickerLabel': msg.stickerLabel,
       if (msg.replyTo != null) 'replyToId': msg.replyTo!.messageId,
     });
-    return _parseMessage(json['message'] as Map<String, dynamic>);
+    return parseMessage(json['message'] as Map<String, dynamic>);
   }
 
   Future<String> createDirectChat(String contactId) async {
@@ -100,8 +100,15 @@ class ChatRepository {
   Future<void> editMessage(String threadId, String messageId, String text) =>
       _api.patch('/chats/$threadId/messages/$messageId', body: {'text': text});
 
-  Future<void> deleteMessage(String threadId, String messageId) =>
-      _api.delete('/chats/$threadId/messages/$messageId');
+  Future<void> deleteMessage(
+    String threadId,
+    String messageId, {
+    bool forEveryone = true,
+  }) =>
+      _api.delete(
+        '/chats/$threadId/messages/$messageId',
+        query: {'scope': forEveryone ? 'everyone' : 'me'},
+      );
 
   Future<void> toggleReaction(String threadId, String messageId, String emoji) =>
       _api.post(
@@ -146,7 +153,7 @@ class ChatRepository {
 
   ChatThread _parseThread(Map<String, dynamic> map) {
     final lastRaw = map['lastMessage'] as Map<String, dynamic>?;
-    final lastMsg = lastRaw == null ? null : _parseMessage(lastRaw);
+    final lastMsg = lastRaw == null ? null : parseMessage(lastRaw);
     return ChatThread(
       id: map['id'] as String,
       name: map['name'] as String? ?? 'Chat',
@@ -172,7 +179,7 @@ class ChatRepository {
     );
   }
 
-  ChatMessage _parseMessage(Map<String, dynamic> map) {
+  ChatMessage parseMessage(Map<String, dynamic> map) {
     final createdRaw = map['createdAt'] as String?;
     final dt = createdRaw == null
         ? DateTime.now()

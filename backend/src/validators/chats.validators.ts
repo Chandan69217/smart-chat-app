@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DISAPPEARING_TIMER_VALUES } from '../utils/disappearing';
 
 export const createDirectChatSchema = z.object({
   contactId: z.string().trim().min(1),
@@ -14,8 +15,13 @@ export const updateChatFlagsSchema = z.object({
   isMuted: z.boolean().optional(),
   isArchived: z.boolean().optional(),
   isLocked: z.boolean().optional(),
-  disappearingTimer: z.enum(['Off', '24h', '7d', '90d']).optional(),
+  disappearingTimer: z.enum(DISAPPEARING_TIMER_VALUES).optional(),
   pinnedMessageId: z.string().nullable().optional(),
+});
+
+export const messageParamsSchema = z.object({
+  id: z.string().trim().min(1),
+  messageId: z.string().trim().min(1),
 });
 
 export const sendMessageSchema = z.object({
