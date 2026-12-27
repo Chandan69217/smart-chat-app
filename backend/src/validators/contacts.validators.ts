@@ -17,7 +17,9 @@ export const syncContactsSchema = z.object({
     .array(
       z.object({
         name: z.string().trim().min(1).max(120),
-        phone: phoneSchema,
+        // Tolerate messy phonebook strings; the route filters out shortcodes/invalid numbers
+        // instead of failing the entire batch when one entry is non-standard.
+        phone: z.string().trim().min(5).max(32),
       }),
     )
     .max(2000),

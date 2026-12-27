@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/extensions/context_extensions.dart';
+import '../../../core/network/api_client.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../onboarding/widgets/candy_ambient_background.dart';
@@ -43,9 +44,16 @@ class _VerifyOtpScreenState extends ConsumerState<VerifyOtpScreen> {
       await ref.read(authApiProvider).verifyOtp(phone, code);
       if (!mounted) return;
       context.push('/setup-profile');
-    } catch (e) {
+    } on ApiException catch (e) {
       if (!mounted) return;
-      showAppSnackBar(context, 'Invalid or expired OTP code', isError: true);
+      showAppSnackBar(context, e.message, isError: true);
+    } catch (_) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        'Could not verify OTP. Check your connection and retry.',
+        isError: true,
+      );
     } finally {
       if (mounted) setState(() => _verifying = false);
     }

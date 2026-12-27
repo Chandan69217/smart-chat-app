@@ -16,13 +16,9 @@ class ApiConfig {
   static String get baseUrl {
     if (_definedUrl.isNotEmpty) return _definedUrl;
     if (!kIsWeb && Platform.isAndroid) {
-      // return 'https://skillfonder.com/api';
-
-      return 'http://10.0.2.2:4000/api';
+      return 'https://smart-chat-app-8q73.onrender.com/api';
     }
-    // return 'https://skillfonder.com/api';
-
-    return 'http://localhost:4000/api';
+    return 'https://smart-chat-app-8q73.onrender.com/api';
   }
 }
 
@@ -61,11 +57,14 @@ class ApiClient {
 
   final String? Function() _readToken;
   final HttpClient _http = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 10);
+    ..connectionTimeout = const Duration(seconds: 30);
+
+  static const Duration _requestTimeout = Duration(seconds: 45);
 
   Uri _uri(String path, [Map<String, String>? query]) {
+    final baseClean = ApiConfig.baseUrl.replaceAll(RegExp(r'/+$'), '');
     final normalized = path.startsWith('/') ? path : '/$path';
-    final base = Uri.parse('${ApiConfig.baseUrl}$normalized');
+    final base = Uri.parse('$baseClean$normalized');
     return query == null ? base : base.replace(queryParameters: query);
   }
 
@@ -93,7 +92,9 @@ class ApiClient {
     Map<String, String>? query,
     Map<String, dynamic>? body,
   }) async {
-    final request = await _http.openUrl(method, _uri(path, query));
+    final request = await _http
+        .openUrl(method, _uri(path, query))
+        .timeout(_requestTimeout);
     request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
     request.headers.set(HttpHeaders.acceptHeader, 'application/json');
 
@@ -107,11 +108,24 @@ class ApiClient {
       request.add(bytes);
     }
 
-    final response = await request.close();
-    final raw = await utf8.decoder.bind(response).join();
-    final decoded = raw.isEmpty
-        ? <String, dynamic>{}
-        : jsonDecode(raw) as Map<String, dynamic>;
+    final response = await request.close().timeout(_requestTimeout);
+    final raw = await utf8.decoder.bind(response).join().timeout(_requestTimeout);
+    Map<String, dynamic> decoded;
+    if (raw.isEmpty) {
+      decoded = <String, dynamic>{};
+    } else {
+      try {
+        final parsed = jsonDecode(raw);
+        decoded = parsed is Map<String, dynamic>
+            ? parsed
+            : <String, dynamic>{};
+      } on FormatException {
+        throw ApiException(
+          response.statusCode,
+          'Unexpected response from server (${response.statusCode}).',
+        );
+      }
+    }
 
     if (response.statusCode >= 400) {
       throw ApiException(

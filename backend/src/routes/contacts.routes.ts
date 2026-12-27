@@ -84,7 +84,7 @@ contactsRouter.post(
           name: entry.name.trim(),
           phone: entry.phone.replace(/[^\d+]/g, ''),
         }))
-        .filter((e) => e.phone.length >= 7);
+        .filter((e) => /^\+?[1-9]\d{6,14}$/.test(e.phone));
 
       const allOtherUsers = await prisma.user.findMany({
         where: { id: { not: ownerId } },

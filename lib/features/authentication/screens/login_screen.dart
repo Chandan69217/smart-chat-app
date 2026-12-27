@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -5,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/extensions/context_extensions.dart';
+import '../../../core/network/api_client.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../../../core/utils/phone_validator.dart';
 import '../../../core/widgets/app_button.dart';
@@ -71,11 +75,38 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         showAppSnackBar(context, 'Dev OTP: $devOtp');
       }
       context.push('/verify-otp');
-    } catch (_) {
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      showAppSnackBar(context, e.message, isError: true);
+    } on TimeoutException {
       if (!mounted) return;
       showAppSnackBar(
         context,
-        'Could not reach server. Start backend on port 4000.',
+        'Server took too long to respond (waking up). Please retry.',
+        isError: true,
+      );
+    } on SocketException catch (e) {
+      if (!mounted) return;
+      debugPrint('Login SocketException: $e');
+      showAppSnackBar(
+        context,
+        'No internet connection or server unreachable. Check your network.',
+        isError: true,
+      );
+    } on HandshakeException catch (e) {
+      if (!mounted) return;
+      debugPrint('Login HandshakeException: $e');
+      showAppSnackBar(
+        context,
+        'Secure connection (TLS) failed. Check device date/time and network.',
+        isError: true,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      debugPrint('Login unexpected error: $e');
+      showAppSnackBar(
+        context,
+        'Could not reach server. Please try again.',
         isError: true,
       );
     } finally {

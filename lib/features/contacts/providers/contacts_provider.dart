@@ -26,40 +26,76 @@ class ContactsNotifier extends Notifier<List<Contact>> {
     _applyServerList(json['contacts'] as List<dynamic>? ?? []);
   }
 
-  /// Requests OS Contacts permission, reads saved numbers from the device,
-  /// and syncs with `POST /api/contacts/sync` to separate:
-  /// - Registered users ("On Candy" -> direct chat, call, group add)
-  /// - Unregistered numbers ("Invite to Candy" -> dummy SMS invite)
-  Future<({int registered, int invite})> syncPhoneContacts(
-    BuildContext context,
-  ) async {
+  static String? _normalizeSyncPhone(String raw) {
+    var cleaned = raw.replaceAll(RegExp(r'[^\d+]'), '');
+    if (cleaned.startsWith('00')) {
+      cleaned = '+${cleaned.substring(2)}';
+    }
+    // Strip leading zeros on local numbers (e.g. 09876543210 -> 9876543210).
+    if (!cleaned.startsWith('+') && cleaned.startsWith('0')) {
+      cleaned = cleaned.replaceFirst(RegExp(r'^0+'), '');
+    }
+    final digits = cleaned.replaceAll(RegExp(r'\D'), '');
+    if (digits.length < 7 || digits.length > 15) return null;
+    if (cleaned.startsWith('+91')) {
+      return RegExp(r'^\+91[6-9]\d{9}$').hasMatch(cleaned) ? cleaned : null;
+    }
+    // For bare 10-digit Indian mobile numbers without +91, keep canonical +91 format.
+    if (!cleaned.startsWith('+') &&
+        digits.length == 10 &&
+        RegExp(r'^[6-9]\d{9}$').hasMatch(digits)) {
+      return '+91$digits';
+    }
+    return RegExp(r'^\+?[1-9]\d{6,14}$').hasMatch(cleaned) ? cleaned : null;
+  }
+
+  /// Requests OS Contacts permission (both `permission_handler` and
+  /// `flutter_contacts` so Android OEMs stay in sync), reads saved numbers,
+  /// deduplicates/validates them, and syncs with `POST /api/contacts/sync`.
+  Future<({int registered, int invite, bool permissionDenied})>
+      syncPhoneContacts(BuildContext context) async {
     final granted = await PermissionService.requestContacts(context);
-    if (!granted) return (registered: 0, invite: 0);
+    if (!granted) {
+      return (registered: 0, invite: 0, permissionDenied: true);
+    }
+
+    // Explicitly align flutter_contacts' own permission state (Android 13+/OEMs).
+    final pluginGranted =
+        await fc.FlutterContacts.requestPermission(readonly: true);
+    if (!pluginGranted) {
+      return (registered: 0, invite: 0, permissionDenied: true);
+    }
 
     final deviceContacts = await fc.FlutterContacts.getContacts(
       withProperties: true,
     );
 
+    final seenPhones = <String>{};
     final payload = <Map<String, String>>[];
     final localFallback = <Contact>[];
 
     for (final dc in deviceContacts) {
       if (dc.phones.isEmpty) continue;
-      final phone = dc.phones.first.number.replaceAll(RegExp(r'[^\d+]'), '');
-      if (phone.length < 7) continue;
-      final name = dc.displayName.trim().isEmpty ? phone : dc.displayName.trim();
-      payload.add({'name': name, 'phone': phone});
-      localFallback.add(
-        Contact(
-          id: phone,
-          name: name,
-          avatarPath: '',
-          phone: phone,
-          status: PresenceStatus.offline,
-          isRegistered: false,
-          about: 'Not on Candy yet',
-        ),
-      );
+      for (final p in dc.phones) {
+        final phone = _normalizeSyncPhone(p.number);
+        if (phone == null || !seenPhones.add(phone)) continue;
+        final name =
+            dc.displayName.trim().isEmpty ? phone : dc.displayName.trim();
+        payload.add({'name': name, 'phone': phone});
+        localFallback.add(
+          Contact(
+            id: phone,
+            name: name,
+            avatarPath: '',
+            phone: phone,
+            status: PresenceStatus.offline,
+            isRegistered: false,
+            about: 'Not on Candy yet',
+          ),
+        );
+        if (payload.length >= 2000) break;
+      }
+      if (payload.length >= 2000) break;
     }
 
     if (ref.read(authTokenProvider) != null && payload.isNotEmpty) {
@@ -77,11 +113,16 @@ class ContactsNotifier extends Notifier<List<Contact>> {
       return (
         registered: (res['registeredCount'] as num?)?.toInt() ?? 0,
         invite: (res['inviteCount'] as num?)?.toInt() ?? 0,
+        permissionDenied: false,
       );
     }
 
     state = localFallback;
-    return (registered: 0, invite: localFallback.length);
+    return (
+      registered: 0,
+      invite: localFallback.length,
+      permissionDenied: false,
+    );
   }
 
   Future<void> inviteContact(String phone) async {
@@ -102,7 +143,10 @@ class ContactsNotifier extends Notifier<List<Contact>> {
   }) async {
     try {
       if (context != null && context.mounted) {
-        final granted = await PermissionService.requestContacts(context);
+        final granted = await PermissionService.requestContacts(
+          context,
+          writeAccess: true,
+        );
         if (!granted) return false;
       }
       final pluginGranted =

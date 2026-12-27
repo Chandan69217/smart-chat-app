@@ -74,13 +74,17 @@ abstract final class PermissionService {
     return true;
   }
 
-  static Future<bool> requestContacts(BuildContext context) =>
+  static Future<bool> requestContacts(
+    BuildContext context, {
+    bool writeAccess = false,
+  }) =>
       _request(
         context,
         permission: Permission.contacts,
         title: 'Contacts',
-        rationale:
-            'Allow contact access to show friends already on Candy and invite others.',
+        rationale: writeAccess
+            ? 'Allow contact access to save this contact to your phonebook.'
+            : 'Allow contact access to show friends already on Candy and invite others.',
       );
 
   static Future<bool> requestCameraVideo(BuildContext context) async {
@@ -157,7 +161,7 @@ abstract final class PermissionService {
     var status = await permission.status;
     if (status.isGranted || status.isLimited) return true;
 
-    if (status.isPermanentlyDenied) {
+    if (status.isPermanentlyDenied || status.isRestricted) {
       if (context.mounted) {
         await _showSettingsDialog(context, title);
       }
@@ -167,7 +171,8 @@ abstract final class PermissionService {
     status = await permission.request();
     if (status.isGranted || status.isLimited) return true;
 
-    if (status.isPermanentlyDenied && context.mounted) {
+    if ((status.isPermanentlyDenied || status.isRestricted) &&
+        context.mounted) {
       await _showSettingsDialog(context, title);
     } else if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

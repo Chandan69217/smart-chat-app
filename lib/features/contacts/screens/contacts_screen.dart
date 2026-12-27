@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../app/theme/app_dimensions.dart';
 import '../../../core/extensions/context_extensions.dart';
+import '../../../core/network/api_client.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../../../core/utils/phone_validator.dart';
 import '../../../core/widgets/app_avatar.dart';
@@ -47,15 +48,26 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
       final result =
           await ref.read(contactsProvider.notifier).syncPhoneContacts(context);
       if (!mounted) return;
+      if (result.permissionDenied) {
+        showAppSnackBar(
+          context,
+          'Contacts permission is required to sync your phonebook.',
+          isError: true,
+        );
+        return;
+      }
       showAppSnackBar(
         context,
         'Synced! ${result.registered} on Candy · ${result.invite} to invite',
       );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      showAppSnackBar(context, e.message, isError: true);
     } catch (_) {
       if (!mounted) return;
       showAppSnackBar(
         context,
-        'Could not sync contacts. Check permissions and backend.',
+        'Could not sync contacts. Please check permissions and retry.',
         isError: true,
       );
     } finally {
