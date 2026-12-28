@@ -250,8 +250,10 @@ export function attachChatSocket(
 
       const targetUserId = await resolveTargetUserId(userId, to);
       if (!targetUserId || targetUserId === userId) {
+        console.warn(`[CallSocket] unresolved target "${to}" from caller "${userId}"`);
         socket.emit('call:unavailable', {
           callId,
+          code: 'NOT_REGISTERED',
           reason: 'User is not on Candy Messenger yet',
         });
         return;
@@ -260,7 +262,8 @@ export function attachChatSocket(
       if (await isBlockedBetween(userId, targetUserId)) {
         socket.emit('call:unavailable', {
           callId,
-          reason: 'Unable to reach this user',
+          code: 'BLOCKED',
+          reason: 'Unable to reach this user (blocked)',
         });
         return;
       }
@@ -297,6 +300,7 @@ export function attachChatSocket(
         console.error('[CallSocket] Failed to create CallSession:', err);
         socket.emit('call:unavailable', {
           callId,
+          code: 'DB_ERROR',
           reason: 'Call service temporarily unavailable',
         });
         return;

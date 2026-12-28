@@ -29,8 +29,10 @@ class SocketService {
 
   final Ref _ref;
   io.Socket? _socket;
+  String? _lastConnectError;
 
   bool get isConnected => _socket?.connected ?? false;
+  String? get lastConnectError => _lastConnectError;
 
   void connect() {
     final token = _ref.read(authTokenProvider);
@@ -44,21 +46,30 @@ class SocketService {
       _socket = null;
     }
 
+    _lastConnectError = null;
     final socket = io.io(
       socketBaseUrl(),
       io.OptionBuilder()
           .setTransports(['websocket', 'polling'])
           .setAuth({'token': token})
+          .setTimeout(15000)
+          .enableForceNew()
           .enableAutoConnect()
           .enableReconnection()
           .build(),
     );
 
     socket.onConnect((_) {
+      _lastConnectError = null;
       debugPrint('[Socket] connected to ${socketBaseUrl()}');
     });
     socket.onConnectError((err) {
+      _lastConnectError = err?.toString();
       debugPrint('[Socket] connect_error: $err');
+    });
+    socket.onError((err) {
+      _lastConnectError = err?.toString();
+      debugPrint('[Socket] error: $err');
     });
     socket.onDisconnect((reason) {
       debugPrint('[Socket] disconnected: $reason');
@@ -251,7 +262,7 @@ class SocketService {
   /// Ensures Socket.IO is connected before sending critical signaling events
   /// such as `call:invite` or `call:accept`. Returns `false` if timed out.
   Future<bool> ensureConnected({
-    Duration timeout = const Duration(seconds: 6),
+    Duration timeout = const Duration(seconds: 15),
   }) async {
     if (_socket?.connected ?? false) return true;
     if (_socket == null) {
@@ -260,7 +271,10 @@ class SocketService {
       _socket!.connect();
     }
     final socket = _socket;
-    if (socket == null) return false;
+    if (socket == null) {
+      _lastConnectError = 'Not signed in';
+      return false;
+    }
 
     final completer = Completer<bool>();
     Timer? timer;

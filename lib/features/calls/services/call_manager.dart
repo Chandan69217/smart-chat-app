@@ -179,8 +179,11 @@ class CallManager extends Notifier<CallState> {
     final socket = ref.read(socketServiceProvider);
     final connected = await socket.ensureConnected();
     if (!connected) {
+      final detail = socket.lastConnectError;
       _finishCall(
-        reason: 'Unable to reach call server. Check your internet connection.',
+        reason: detail != null && detail.contains('token')
+            ? 'Session expired. Please sign in again.'
+            : 'Unable to reach call server. Check your internet connection.',
       );
       return;
     }
@@ -265,8 +268,11 @@ class CallManager extends Notifier<CallState> {
     final socket = ref.read(socketServiceProvider);
     final connected = await socket.ensureConnected();
     if (!connected) {
+      final detail = socket.lastConnectError;
       _finishCall(
-        reason: 'Unable to reach call server. Check your internet connection.',
+        reason: detail != null && detail.contains('token')
+            ? 'Session expired. Please sign in again.'
+            : 'Unable to reach call server. Check your internet connection.',
       );
       return;
     }
@@ -670,11 +676,16 @@ class CallManager extends Notifier<CallState> {
       statusMessage: reason,
     );
 
-    Future.delayed(const Duration(milliseconds: 900), () {
-      if (state.phase == CallPhase.ended) {
-        state = const CallState();
-      }
-    });
+    final isErrorReason =
+        reason != 'Call ended' && reason != 'Call declined';
+    Future.delayed(
+      Duration(milliseconds: isErrorReason ? 2200 : 900),
+      () {
+        if (state.phase == CallPhase.ended) {
+          state = const CallState();
+        }
+      },
+    );
   }
 }
 
