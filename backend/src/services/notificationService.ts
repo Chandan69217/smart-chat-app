@@ -84,24 +84,55 @@ export async function notifyUser(input: NotifyUserInput) {
 
   getSocketServer()?.to(`user:${input.userId}`).emit('notification:new', payload);
 
-  if (recipient.pushToken) {
-    await sendPushIfConfigured(recipient.pushToken, input.title, visibleBody, input.data);
+  const devices = await prisma.userDevice
+    .findMany({
+      where: { userId: input.userId, isActive: true },
+      select: { deviceToken: true, platform: true, isVoip: true },
+    })
+    .catch(() => []);
+
+  if (devices.length > 0) {
+    await Promise.all(
+      devices.map((d) =>
+        sendPushIfConfigured(
+          d.deviceToken,
+          input.title,
+          visibleBody,
+          input.data,
+          d.platform,
+          d.isVoip,
+        ),
+      ),
+    );
+  } else if (recipient.pushToken) {
+    await sendPushIfConfigured(
+      recipient.pushToken,
+      input.title,
+      visibleBody,
+      input.data,
+      'ANDROID',
+      false,
+    );
   }
 
   return notification;
 }
 
 /**
- * Placeholder push transport hook. Plug in Firebase Admin SDK (FCM) or APNs
- * here without changing route callers or Flutter client handling.
+ * Placeholder push transport hook. Plug in Firebase Admin SDK (FCM) for
+ * ANDROID and APNs/PushKit for IOS VoIP pushes without changing callers.
  */
 async function sendPushIfConfigured(
   _pushToken: string,
   title: string,
   _body: string,
-  _data?: Record<string, unknown>,
+  _data: Record<string, unknown> | undefined,
+  platform: string,
+  isVoip: boolean,
 ): Promise<void> {
   if (process.env.NODE_ENV !== 'production') {
-    console.log(`[PushHook] Would dispatch push notification: "${title}"`);
+    console.log(
+      `[PushHook] Would dispatch ${isVoip ? 'VoIP ' : ''}${platform} push: "${title}"`,
+    );
   }
 }

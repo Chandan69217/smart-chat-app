@@ -12,10 +12,17 @@ import {
   callRefSocketSchema,
   callEndSocketSchema,
   callToggleVideoSocketSchema,
+  callMediaStateSocketSchema,
+  callHoldSocketSchema,
   callOfferSocketSchema,
   callAnswerSocketSchema,
   callIceSocketSchema,
 } from '../validators/socket.validators';
+import {
+  atomicAcceptCallSession,
+  atomicEndCallSession,
+  atomicRejectCallSession,
+} from '../services/callSessionService';
 
 async function resolveTargetUserId(
   callerId: string,
@@ -276,8 +283,8 @@ export function attachChatSocket(
           if (!pendingCallInvites.has(callId)) return;
           pendingCallInvites.delete(callId);
           await prisma.callSession
-            .update({
-              where: { id: callId },
+            .updateMany({
+              where: { id: callId, status: 'RINGING' },
               data: { status: 'MISSED', endedAt: new Date() },
             })
             .catch(() => {});
@@ -304,17 +311,18 @@ export function attachChatSocket(
           isVideo,
           timer,
         });
-        return;
+      } else {
+        io.to(`user:${targetUserId}`).emit('call:incoming', {
+          callId,
+          from: userId,
+          callerName,
+          callerAvatar,
+          isVideo,
+        });
       }
 
-      io.to(`user:${targetUserId}`).emit('call:incoming', {
-        callId,
-        from: userId,
-        callerName,
-        callerAvatar,
-        isVideo,
-      });
-
+      // Always trigger push hook for incoming calls (even if a socket looks
+      // connected, mobile backgrounded sockets can be suspended by the OS).
       await notifyUser({
         userId: targetUserId,
         senderId: userId,
@@ -350,43 +358,56 @@ export function attachChatSocket(
     socket.on('call:accept', async (raw) => {
       const parsed = callRefSocketSchema.safeParse(raw);
       if (!parsed.success) return;
-      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
-      if (!verified || verified.session.calleeId !== userId) return;
+      const result = await atomicAcceptCallSession(parsed.data.callId, userId);
+      if (!result.ok) {
+        if (result.reason !== 'INVALID_CALL') {
+          socket.emit('call:unavailable', {
+            callId: parsed.data.callId,
+            reason: 'Call is no longer available',
+          });
+        }
+        return;
+      }
 
       const pending = pendingCallInvites.get(parsed.data.callId);
       if (pending) {
         clearTimeout(pending.timer);
         pendingCallInvites.delete(parsed.data.callId);
       }
-      await prisma.callSession
-        .update({ where: { id: parsed.data.callId }, data: { status: 'ACCEPTED' } })
-        .catch(() => {});
-      io.to(`user:${verified.peerId}`).emit('call:accept', {
+      io.to(`user:${result.session.callerId}`).emit('call:accept', {
         from: userId,
         callId: parsed.data.callId,
+        acceptedAt: result.acceptedAt.toISOString(),
+      });
+      // Multi-device: dismiss ringing UI on this user's other active devices.
+      socket.to(`user:${userId}`).emit('call:dismiss', {
+        callId: parsed.data.callId,
+        reason: 'ACCEPTED_ELSEWHERE',
       });
     });
 
     socket.on('call:reject', async (raw) => {
       const parsed = callRefSocketSchema.safeParse(raw);
       if (!parsed.success) return;
-      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
-      if (!verified) return;
+      const result = await atomicRejectCallSession(parsed.data.callId, userId);
+      if (!result.ok) return;
 
       const pending = pendingCallInvites.get(parsed.data.callId);
       if (pending) {
         clearTimeout(pending.timer);
         pendingCallInvites.delete(parsed.data.callId);
       }
-      await prisma.callSession
-        .update({
-          where: { id: parsed.data.callId },
-          data: { status: 'REJECTED', endedAt: new Date() },
-        })
-        .catch(() => {});
-      io.to(`user:${verified.peerId}`).emit('call:reject', {
+      const peerId =
+        result.session.callerId === userId
+          ? result.session.calleeId
+          : result.session.callerId;
+      io.to(`user:${peerId}`).emit('call:reject', {
         from: userId,
         callId: parsed.data.callId,
+      });
+      socket.to(`user:${userId}`).emit('call:dismiss', {
+        callId: parsed.data.callId,
+        reason: 'REJECTED_ELSEWHERE',
       });
     });
 
@@ -411,44 +432,47 @@ export function attachChatSocket(
     socket.on('call:end', async (raw) => {
       const parsed = callEndSocketSchema.safeParse(raw);
       if (!parsed.success) return;
-      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
-      if (!verified) return;
+      const result = await atomicEndCallSession(
+        parsed.data.callId,
+        userId,
+        Boolean(parsed.data.missed),
+      );
+      if (!result.ok) return;
 
       const pending = pendingCallInvites.get(parsed.data.callId);
       if (pending) {
         clearTimeout(pending.timer);
         pendingCallInvites.delete(parsed.data.callId);
       }
-      await prisma.callSession
-        .update({
-          where: { id: parsed.data.callId },
-          data: {
-            status: parsed.data.missed ? 'MISSED' : 'ENDED',
-            endedAt: new Date(),
-          },
-        })
-        .catch(() => {});
+      const peerId =
+        result.session.callerId === userId
+          ? result.session.calleeId
+          : result.session.callerId;
 
-      io.to(`user:${verified.peerId}`).emit('call:end', {
+      io.to(`user:${peerId}`).emit('call:end', {
         from: userId,
         callId: parsed.data.callId,
+        status: result.nextStatus,
       });
 
-      if (parsed.data.missed && verified.session.callerId === userId) {
+      if (
+        (result.nextStatus === 'MISSED' || parsed.data.missed) &&
+        result.session.callerId === userId
+      ) {
         const caller = await prisma.user.findUnique({
           where: { id: userId },
           select: { name: true },
         });
         await notifyUser({
-          userId: verified.peerId,
+          userId: peerId,
           senderId: userId,
           type: 'CALL_MISSED',
-          title: verified.session.isVideo ? 'Missed Video Call' : 'Missed Voice Call',
-          body: `Missed ${verified.session.isVideo ? 'video ' : ''}call from ${caller?.name ?? 'Candy User'}`,
+          title: result.session.isVideo ? 'Missed Video Call' : 'Missed Voice Call',
+          body: `Missed ${result.session.isVideo ? 'video ' : ''}call from ${caller?.name ?? 'Candy User'}`,
           data: {
             route: '/calls',
             callId: parsed.data.callId,
-            isVideo: verified.session.isVideo,
+            isVideo: result.session.isVideo,
           },
         }).catch(() => null);
       }
@@ -463,6 +487,47 @@ export function attachChatSocket(
         from: userId,
         callId: parsed.data.callId,
         enabled: parsed.data.enabled,
+      });
+    });
+
+    socket.on('call:media-state', async (raw) => {
+      const parsed = callMediaStateSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified) return;
+      io.to(`user:${verified.peerId}`).emit('call:media-state', {
+        from: userId,
+        callId: parsed.data.callId,
+        ...(parsed.data.audioMuted !== undefined
+          ? { audioMuted: parsed.data.audioMuted }
+          : {}),
+        ...(parsed.data.videoEnabled !== undefined
+          ? { videoEnabled: parsed.data.videoEnabled }
+          : {}),
+      });
+    });
+
+    socket.on('call:hold', async (raw) => {
+      const parsed = callHoldSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified) return;
+      io.to(`user:${verified.peerId}`).emit('call:hold', {
+        from: userId,
+        callId: parsed.data.callId,
+        isOnHold: parsed.data.isOnHold,
+      });
+    });
+
+    socket.on('call:resume', async (raw) => {
+      const parsed = callRefSocketSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const verified = await getVerifiedCallPeer(parsed.data.callId, userId);
+      if (!verified) return;
+      io.to(`user:${verified.peerId}`).emit('call:hold', {
+        from: userId,
+        callId: parsed.data.callId,
+        isOnHold: false,
       });
     });
 

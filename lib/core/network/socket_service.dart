@@ -176,6 +176,27 @@ class SocketService {
             .handleRemoteVideoToggle(Map<String, dynamic>.from(data));
       }
     });
+    socket.on('call:media-state', (data) {
+      if (data is Map) {
+        _ref
+            .read(callManagerProvider.notifier)
+            .handleRemoteMediaState(Map<String, dynamic>.from(data));
+      }
+    });
+    socket.on('call:hold', (data) {
+      if (data is Map) {
+        _ref
+            .read(callManagerProvider.notifier)
+            .handleRemoteHold(Map<String, dynamic>.from(data));
+      }
+    });
+    socket.on('call:dismiss', (data) {
+      if (data is Map) {
+        _ref
+            .read(callManagerProvider.notifier)
+            .handleDismiss(Map<String, dynamic>.from(data));
+      }
+    });
     socket.on('call:reject', (data) {
       if (data is Map) {
         _ref

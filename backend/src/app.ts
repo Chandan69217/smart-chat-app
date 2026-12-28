@@ -15,6 +15,7 @@ import { channelsRouter } from './routes/channels.routes';
 import { settingsRouter } from './routes/settings.routes';
 import { notificationsRouter } from './routes/notifications.routes';
 import { uploadsRouter } from './routes/uploads.routes';
+import { devicesRouter } from './routes/devices.routes';
 
 export function createApp() {
   const app = express();
@@ -53,6 +54,7 @@ export function createApp() {
   app.use('/api/settings', settingsRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/uploads', uploadsRouter);
+  app.use('/api/devices', devicesRouter);
 
   app.use((_req, res) => {
     res.status(404).json({ success: false, error: 'NOT_FOUND', message: 'Endpoint not found' });

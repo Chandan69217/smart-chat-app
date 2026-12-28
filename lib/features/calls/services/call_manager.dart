@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' hide MessageType;
 
+import '../../../core/network/api_client.dart';
 import '../../../core/network/socket_service.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/utils/app_formatters.dart';
@@ -12,32 +13,43 @@ import '../models/call_record.dart';
 import '../models/call_state.dart';
 import '../providers/calls_provider.dart';
 import '../utils/call_log_codec.dart';
+import 'call_audio_service.dart';
 import 'call_ringtone_service.dart';
+import 'webrtc_service.dart';
 
 export '../models/call_state.dart';
 
-/// Complete WebRTC Audio & Video Call Manager driven over Socket.IO signaling:
-/// ringing, accept/decline, mute, speakerphone, video on/off, flip camera,
-/// live media renderers, missed-call timeout, and call history logging.
+/// Centralized CallController orchestrating:
+/// - [WebRtcService] (media tracks, STUN/TURN, ICE restart recovery)
+/// - [CallAudioService] (earpiece, speaker, Bluetooth, wired headset)
+/// - [CallRingtoneService] (ringtone & calling tone playback)
+/// - Socket.IO signaling (atomic accept/reject/end, media-state, hold/resume,
+///   multi-device dismissal) and OS notifications.
 class CallManager extends Notifier<CallState> {
-  final RTCVideoRenderer localRenderer = RTCVideoRenderer();
-  final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
+  final WebRtcService _webrtc = WebRtcService();
+  final CallAudioService _audio = CallAudioService();
+  final CallRingtoneService _ringtone = CallRingtoneService();
 
-  RTCPeerConnection? _pc;
-  MediaStream? _localStream;
-  final List<RTCIceCandidate> _pendingCandidates = [];
-  bool _renderersReady = false;
-  bool _remoteDescSet = false;
+  RTCVideoRenderer get localRenderer => _webrtc.localRenderer;
+  RTCVideoRenderer get remoteRenderer => _webrtc.remoteRenderer;
 
   Timer? _durationTimer;
   Timer? _timeoutTimer;
-  final CallRingtoneService _ringtone = CallRingtoneService();
+  Timer? _reconnectTimer;
   void Function(String route)? onNavigate;
 
   static const int ongoingNotificationId = 999111;
 
-  /// Shows/updates the ongoing call bar in the OS notification shade while
-  /// the call is minimized; clears it when returning to full screen.
+  @override
+  CallState build() {
+    ref.onDispose(() {
+      _cancelTimers();
+      _ringtone.stop();
+      _webrtc.dispose();
+    });
+    return const CallState();
+  }
+
   void setMinimized(bool minimized) {
     if (!state.isActive) return;
     state = state.copyWith(isMinimized: minimized);
@@ -69,99 +81,69 @@ class CallManager extends Notifier<CallState> {
     );
   }
 
-  static const _rtcConfig = <String, dynamic>{
-    'iceServers': [
-      {'urls': 'stun:stun.l.google.com:19302'},
-      {'urls': 'stun:stun1.l.google.com:19302'},
-    ],
-  };
-
-  @override
-  CallState build() {
-    ref.onDispose(() {
-      _cleanupMedia();
-      if (_renderersReady) {
-        localRenderer.dispose();
-        remoteRenderer.dispose();
-      }
-    });
-    return const CallState();
-  }
-
-  Future<void> _ensureRenderers() async {
-    if (_renderersReady) return;
-    await localRenderer.initialize();
-    await remoteRenderer.initialize();
-    _renderersReady = true;
-  }
-
-  Future<void> _openLocalMedia(bool isVideo) async {
-    await _ensureRenderers();
-    try {
-      final stream = await navigator.mediaDevices.getUserMedia({
-        'audio': true,
-        'video': isVideo
-            ? {
-                'facingMode': 'user',
-                'width': {'ideal': 640},
-                'height': {'ideal': 480},
-              }
-            : false,
-      });
-      _localStream = stream;
-      localRenderer.srcObject = stream;
-      state = state.copyWith(localStreamReady: true);
-    } catch (_) {
-      // Emulator / device without camera or denied permission fallback.
-      state = state.copyWith(localStreamReady: false);
+  Future<void> _attachPeerConnection(String targetUserId, String callId) async {
+    if (ref.read(authTokenProvider) != null) {
+      await _webrtc.refreshIceServers(ref.read(apiClientProvider));
     }
-  }
-
-  Future<void> _createPeerConnection(String targetUserId, String callId) async {
-    await _ensureRenderers();
-    final pc = await createPeerConnection(_rtcConfig);
-    _remoteDescSet = false;
-    _pendingCandidates.clear();
-
-    if (_localStream != null) {
-      for (final track in _localStream!.getTracks()) {
-        await pc.addTrack(track, _localStream!);
-      }
-    }
-
-    pc.onIceCandidate = (candidate) {
-      if (candidate.candidate == null) return;
-      ref.read(socketServiceProvider).emit('call:ice', {
-        'to': targetUserId,
-        'callId': callId,
-        'candidate': candidate.toMap(),
-      });
-    };
-
-    pc.onTrack = (event) {
-      if (event.streams.isNotEmpty) {
-        remoteRenderer.srcObject = event.streams.first;
+    await _webrtc.initPeerConnection(
+      onIceCandidate: (candidate) {
+        ref.read(socketServiceProvider).emit('call:ice', {
+          'to': targetUserId,
+          'callId': callId,
+          'candidate': candidate.toMap(),
+        });
+      },
+      onRemoteStream: (_) {
         state = state.copyWith(
           remoteStreamReady: true,
           remoteVideoEnabled: state.isVideo,
         );
-      }
-    };
-
-    pc.onConnectionState = (connState) {
-      if (connState == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-        _markConnected();
-      } else if (connState ==
-              RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
-          connState ==
-              RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
-        if (state.phase == CallPhase.connected) {
-          endCall(reason: 'Connection lost');
+      },
+      onConnectionState: (connState) {
+        if (connState ==
+            RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+          _reconnectTimer?.cancel();
+          _reconnectTimer = null;
+          if (state.isReconnecting) {
+            state = state.copyWith(isReconnecting: false);
+          }
+          _markConnected();
+        } else if (connState ==
+                RTCPeerConnectionState.RTCPeerConnectionStateDisconnected ||
+            connState == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+          if (state.phase == CallPhase.connected) {
+            _attemptIceRecovery(targetUserId, callId);
+          }
         }
-      }
-    };
+      },
+    );
+  }
 
-    _pc = pc;
+  /// Attempts ICE restart renegotiation before hanging up when Wi-Fi/mobile
+  /// data switches mid-call.
+  Future<void> _attemptIceRecovery(String peer, String callId) async {
+    if (state.isReconnecting) return;
+    state = state.copyWith(isReconnecting: true);
+    try {
+      final offer = await _webrtc.createOffer(
+        isVideo: state.isVideo,
+        iceRestart: true,
+      );
+      if (offer != null) {
+        ref.read(socketServiceProvider).emit('call:offer', {
+          'to': peer,
+          'callId': callId,
+          'isVideo': state.isVideo,
+          'sdp': offer.toMap(),
+        });
+      }
+    } catch (_) {}
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(const Duration(seconds: 12), () {
+      if (state.isReconnecting && state.phase == CallPhase.connected) {
+        endCall(reason: 'Connection lost');
+      }
+    });
   }
 
   // ------------------------- Outgoing Call -------------------------
@@ -175,6 +157,7 @@ class CallManager extends Notifier<CallState> {
     if (state.isActive) return;
 
     final callId = DateTime.now().microsecondsSinceEpoch.toString();
+    final route = isVideo ? CallAudioRoute.speaker : CallAudioRoute.earpiece;
     state = CallState(
       phase: CallPhase.outgoingCalling,
       callId: callId,
@@ -184,14 +167,14 @@ class CallManager extends Notifier<CallState> {
       isVideo: isVideo,
       isIncoming: false,
       speaker: isVideo,
+      audioRoute: route,
       videoEnabled: isVideo,
       frontCamera: true,
     );
 
-    await _openLocalMedia(isVideo);
-    try {
-      await Helper.setSpeakerphoneOn(isVideo);
-    } catch (_) {}
+    final ready = await _webrtc.openLocalMedia(isVideo: isVideo);
+    state = state.copyWith(localStreamReady: ready);
+    await _audio.setRoute(route);
 
     ref.read(socketServiceProvider).emit('call:invite', {
       'to': targetId,
@@ -199,7 +182,6 @@ class CallManager extends Notifier<CallState> {
       'isVideo': isVideo,
     });
 
-    // Play real audible calling ringtone/pulse immediately for both audio & video calls.
     _startRingAlert(isIncoming: false);
     _startTimeoutTimer(callId, isIncoming: false);
   }
@@ -221,6 +203,7 @@ class CallManager extends Notifier<CallState> {
       return;
     }
 
+    final route = isVideo ? CallAudioRoute.speaker : CallAudioRoute.earpiece;
     state = CallState(
       phase: CallPhase.incomingRinging,
       callId: callId,
@@ -231,12 +214,12 @@ class CallManager extends Notifier<CallState> {
       isVideo: isVideo,
       isIncoming: true,
       speaker: isVideo,
+      audioRoute: route,
       videoEnabled: isVideo,
       remoteVideoEnabled: isVideo,
       frontCamera: true,
     );
 
-    // Notify caller that our device is actively ringing.
     ref.read(socketServiceProvider).emit('call:ringing', {
       'to': from,
       'callId': callId,
@@ -263,18 +246,16 @@ class CallManager extends Notifier<CallState> {
     final peer = state.peerUserId ?? state.peerId;
     if (callId == null || peer == null) return;
 
-    _stopRingAlert();
+    _ringtone.stop();
     _timeoutTimer?.cancel();
     NotificationService.instance.cancel(callId.hashCode & 0x7fffffff);
 
     state = state.copyWith(phase: CallPhase.connecting, clearStatus: true);
 
-    await _openLocalMedia(state.isVideo);
-    try {
-      await Helper.setSpeakerphoneOn(state.isVideo);
-    } catch (_) {}
-
-    await _createPeerConnection(peer, callId);
+    final ready = await _webrtc.openLocalMedia(isVideo: state.isVideo);
+    state = state.copyWith(localStreamReady: ready);
+    await _audio.setRoute(state.audioRoute);
+    await _attachPeerConnection(peer, callId);
 
     ref.read(socketServiceProvider).emit('call:accept', {
       'to': peer,
@@ -293,10 +274,7 @@ class CallManager extends Notifier<CallState> {
         'callId': callId,
       });
     }
-    _finishCall(
-      direction: CallDirection.missed,
-      reason: 'Call declined',
-    );
+    _finishCall(direction: CallDirection.missed, reason: 'Call declined');
   }
 
   // ------------------------- Signaling Handlers -------------------------
@@ -322,7 +300,7 @@ class CallManager extends Notifier<CallState> {
 
   Future<void> handleAccepted(Map<String, dynamic> data) async {
     if (data['callId'] != state.callId) return;
-    _stopRingAlert();
+    _ringtone.stop();
     _timeoutTimer?.cancel();
     if (state.callId != null) {
       NotificationService.instance.cancel(state.callId.hashCode & 0x7fffffff);
@@ -331,18 +309,20 @@ class CallManager extends Notifier<CallState> {
     final peer = state.peerUserId ?? (data['from'] as String?) ?? state.peerId;
     if (peer == null || state.callId == null) return;
 
+    final acceptedAtRaw = data['acceptedAt'] as String?;
+    final acceptedAt =
+        acceptedAtRaw != null ? DateTime.tryParse(acceptedAtRaw) : null;
+
     state = state.copyWith(
       peerUserId: peer,
       phase: CallPhase.connecting,
+      connectedAt: acceptedAt,
       clearStatus: true,
     );
 
-    await _createPeerConnection(peer, state.callId!);
-    final offer = await _pc!.createOffer({
-      'offerToReceiveAudio': true,
-      'offerToReceiveVideo': state.isVideo,
-    });
-    await _pc!.setLocalDescription(offer);
+    await _attachPeerConnection(peer, state.callId!);
+    final offer = await _webrtc.createOffer(isVideo: state.isVideo);
+    if (offer == null) return;
 
     ref.read(socketServiceProvider).emit('call:offer', {
       'to': peer,
@@ -358,19 +338,11 @@ class CallManager extends Notifier<CallState> {
     final sdpMap = data['sdp'] as Map?;
     if (from == null || callId == null || sdpMap == null) return;
 
-    if (_pc == null) {
-      await _createPeerConnection(from, callId);
+    if (!_webrtc.hasPeerConnection) {
+      await _attachPeerConnection(from, callId);
     }
-    final desc = RTCSessionDescription(
-      sdpMap['sdp'] as String?,
-      sdpMap['type'] as String?,
-    );
-    await _pc!.setRemoteDescription(desc);
-    _remoteDescSet = true;
-    await _flushCandidates();
-
-    final answer = await _pc!.createAnswer();
-    await _pc!.setLocalDescription(answer);
+    final answer = await _webrtc.handleRemoteOffer(sdpMap);
+    if (answer == null) return;
 
     ref.read(socketServiceProvider).emit('call:answer', {
       'to': from,
@@ -382,38 +354,15 @@ class CallManager extends Notifier<CallState> {
 
   Future<void> handleAnswer(Map<String, dynamic> data) async {
     final sdpMap = data['sdp'] as Map?;
-    if (_pc == null || sdpMap == null) return;
-    final desc = RTCSessionDescription(
-      sdpMap['sdp'] as String?,
-      sdpMap['type'] as String?,
-    );
-    await _pc!.setRemoteDescription(desc);
-    _remoteDescSet = true;
-    await _flushCandidates();
+    if (!_webrtc.hasPeerConnection || sdpMap == null) return;
+    await _webrtc.handleRemoteAnswer(sdpMap);
     _markConnected();
   }
 
   Future<void> handleIce(Map<String, dynamic> data) async {
     final candMap = data['candidate'] as Map?;
     if (candMap == null) return;
-    final candidate = RTCIceCandidate(
-      candMap['candidate'] as String?,
-      candMap['sdpMid'] as String?,
-      (candMap['sdpMLineIndex'] as num?)?.toInt(),
-    );
-    if (_pc != null && _remoteDescSet) {
-      await _pc!.addCandidate(candidate);
-    } else {
-      _pendingCandidates.add(candidate);
-    }
-  }
-
-  Future<void> _flushCandidates() async {
-    if (_pc == null) return;
-    for (final c in _pendingCandidates) {
-      await _pc!.addCandidate(c);
-    }
-    _pendingCandidates.clear();
+    await _webrtc.addIceCandidate(candMap);
   }
 
   void handleRemoteVideoToggle(Map<String, dynamic> data) {
@@ -421,6 +370,28 @@ class CallManager extends Notifier<CallState> {
     state = state.copyWith(
       remoteVideoEnabled: data['enabled'] as bool? ?? false,
     );
+  }
+
+  void handleRemoteMediaState(Map<String, dynamic> data) {
+    if (data['callId'] != state.callId) return;
+    state = state.copyWith(
+      remoteMuted: data.containsKey('audioMuted')
+          ? (data['audioMuted'] as bool? ?? false)
+          : null,
+      remoteVideoEnabled: data.containsKey('videoEnabled')
+          ? (data['videoEnabled'] as bool? ?? false)
+          : null,
+    );
+  }
+
+  void handleRemoteHold(Map<String, dynamic> data) {
+    if (data['callId'] != state.callId) return;
+    state = state.copyWith(remoteOnHold: data['isOnHold'] as bool? ?? false);
+  }
+
+  void handleDismiss(Map<String, dynamic> data) {
+    if (data['callId'] != state.callId) return;
+    _finishCall(reason: 'Handled on another device');
   }
 
   void handleRejected(Map<String, dynamic> data) {
@@ -447,47 +418,47 @@ class CallManager extends Notifier<CallState> {
 
   void toggleMute() {
     final next = !state.muted;
-    final audioTracks = _localStream?.getAudioTracks() ?? [];
-    for (final t in audioTracks) {
-      t.enabled = !next;
-    }
+    _webrtc.setAudioEnabled(!next && !state.isOnHold);
     state = state.copyWith(muted: next);
+    _emitMediaState(audioMuted: next);
   }
 
-  Future<void> toggleSpeaker() async {
-    final next = !state.speaker;
-    try {
-      await Helper.setSpeakerphoneOn(next);
-    } catch (_) {}
-    state = state.copyWith(speaker: next);
+  void toggleHold() {
+    final next = !state.isOnHold;
+    _webrtc.setAudioEnabled(!next && !state.muted);
+    state = state.copyWith(isOnHold: next);
+    final callId = state.callId;
+    if (callId != null) {
+      ref.read(socketServiceProvider).emit(
+        next ? 'call:hold' : 'call:resume',
+        {'callId': callId, 'isOnHold': next},
+      );
+    }
   }
+
+  Future<void> setAudioRoute(CallAudioRoute route) async {
+    await _audio.setRoute(route);
+    state = state.copyWith(
+      audioRoute: route,
+      speaker: route == CallAudioRoute.speaker,
+    );
+  }
+
+  Future<void> toggleSpeaker() => setAudioRoute(
+        state.speaker ? CallAudioRoute.earpiece : CallAudioRoute.speaker,
+      );
 
   Future<void> toggleVideo() async {
     final next = !state.videoEnabled;
-    final videoTracks = _localStream?.getVideoTracks() ?? [];
-    if (videoTracks.isNotEmpty) {
-      for (final t in videoTracks) {
-        t.enabled = next;
-      }
-    } else if (next) {
-      // Attempt to enable camera dynamically when upgrading audio -> video.
-      try {
-        final camStream = await navigator.mediaDevices.getUserMedia({
-          'video': {'facingMode': state.frontCamera ? 'user' : 'environment'},
-        });
-        final vTracks = camStream.getVideoTracks();
-        if (vTracks.isNotEmpty) {
-          final track = vTracks.first;
-          _localStream?.addTrack(track);
-          await _pc?.addTrack(track, _localStream!);
-          localRenderer.srcObject = _localStream;
-          state = state.copyWith(localStreamReady: true);
-        }
-      } catch (_) {}
+    final ok = await _webrtc.setVideoEnabled(
+      next,
+      frontCamera: state.frontCamera,
+    );
+    if (next && ok) {
+      state = state.copyWith(localStreamReady: true);
     }
-
     state = state.copyWith(videoEnabled: next);
-
+    _emitMediaState(videoEnabled: next);
     final peer = state.peerUserId ?? state.peerId;
     if (peer != null && state.callId != null) {
       ref.read(socketServiceProvider).emit('call:toggle-video', {
@@ -499,12 +470,20 @@ class CallManager extends Notifier<CallState> {
   }
 
   Future<void> flipCamera() async {
-    final videoTracks = _localStream?.getVideoTracks() ?? [];
-    if (videoTracks.isEmpty) return;
-    try {
-      await Helper.switchCamera(videoTracks.first);
+    final switched = await _webrtc.switchCamera();
+    if (switched) {
       state = state.copyWith(frontCamera: !state.frontCamera);
-    } catch (_) {}
+    }
+  }
+
+  void _emitMediaState({bool? audioMuted, bool? videoEnabled}) {
+    final callId = state.callId;
+    if (callId == null) return;
+    ref.read(socketServiceProvider).emit('call:media-state', {
+      'callId': callId,
+      'audioMuted': ?audioMuted,
+      'videoEnabled': ?videoEnabled,
+    });
   }
 
   void endCall({String reason = 'Call ended'}) {
@@ -527,20 +506,27 @@ class CallManager extends Notifier<CallState> {
 
   void _markConnected() {
     if (state.phase == CallPhase.connected) return;
-    _stopRingAlert();
+    _ringtone.stop();
     _timeoutTimer?.cancel();
     if (state.callId != null) {
       NotificationService.instance.cancel(state.callId.hashCode & 0x7fffffff);
     }
+    final startTs = state.connectedAt ?? DateTime.now();
     state = state.copyWith(
       phase: CallPhase.connected,
-      durationSeconds: 0,
+      connectedAt: startTs,
+      durationSeconds: DateTime.now().difference(startTs).inSeconds.clamp(0, 86400),
+      isReconnecting: false,
       clearStatus: true,
     );
     _durationTimer?.cancel();
     _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (state.phase == CallPhase.connected) {
-        state = state.copyWith(durationSeconds: state.durationSeconds + 1);
+      if (state.phase == CallPhase.connected && state.connectedAt != null) {
+        final secs = DateTime.now()
+            .difference(state.connectedAt!)
+            .inSeconds
+            .clamp(0, 86400);
+        state = state.copyWith(durationSeconds: secs);
         if (state.isMinimized) {
           _updateOngoingNotification();
         }
@@ -557,8 +543,6 @@ class CallManager extends Notifier<CallState> {
               state.phase == CallPhase.outgoingRinging),
     );
   }
-
-  void _stopRingAlert() => _ringtone.stop();
 
   void _startTimeoutTimer(String callId, {required bool isIncoming}) {
     _timeoutTimer?.cancel();
@@ -583,6 +567,15 @@ class CallManager extends Notifier<CallState> {
     });
   }
 
+  void _cancelTimers() {
+    _timeoutTimer?.cancel();
+    _timeoutTimer = null;
+    _durationTimer?.cancel();
+    _durationTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+  }
+
   void _finishCall({CallDirection? direction, String reason = 'Call ended'}) {
     final wasActive = state.isActive;
     final dur =
@@ -591,13 +584,12 @@ class CallManager extends Notifier<CallState> {
     final peerName = state.peerName.isNotEmpty ? state.peerName : 'Candy User';
     final peerAvatar = state.peerAvatar;
     final isVideo = state.isVideo;
-    final defaultDir =
-        state.isIncoming ? (dur != null ? CallDirection.incoming : CallDirection.missed) : CallDirection.outgoing;
+    final defaultDir = state.isIncoming
+        ? (dur != null ? CallDirection.incoming : CallDirection.missed)
+        : CallDirection.outgoing;
 
-    _stopRingAlert();
-    _timeoutTimer?.cancel();
-    _durationTimer?.cancel();
-    _durationTimer = null;
+    _ringtone.stop();
+    _cancelTimers();
     NotificationService.instance.cancel(ongoingNotificationId);
 
     if (wasActive && peerId.isNotEmpty) {
@@ -625,7 +617,6 @@ class CallManager extends Notifier<CallState> {
             durationLabel: dur,
           );
 
-      // Also drop a WhatsApp-style call log bubble inside the 1-on-1 chat thread.
       final threads = ref.read(chatsProvider);
       final match = threads.where(
         (t) =>
@@ -635,7 +626,6 @@ class CallManager extends Notifier<CallState> {
                 t.name.toLowerCase() == peerName.toLowerCase()),
       );
       if (match.isNotEmpty) {
-        final threadId = match.first.id;
         final encoded = CallLogCodec.encode(
           isVideo: isVideo,
           direction: finalDir,
@@ -643,7 +633,7 @@ class CallManager extends Notifier<CallState> {
           statusLabel: reason,
         );
         ref.read(chatsProvider.notifier).sendRichMessage(
-              threadId,
+              match.first.id,
               ChatMessage(
                 id: 'call_${DateTime.now().microsecondsSinceEpoch}',
                 text: encoded,
@@ -656,29 +646,18 @@ class CallManager extends Notifier<CallState> {
       }
     }
 
-    _cleanupMedia();
-    state = state.copyWith(phase: CallPhase.ended, statusMessage: reason);
+    _webrtc.cleanup();
+    state = state.copyWith(
+      phase: CallPhase.ended,
+      isReconnecting: false,
+      statusMessage: reason,
+    );
 
-    // Reset back to idle shortly so UI can display the end reason cleanly.
     Future.delayed(const Duration(milliseconds: 900), () {
       if (state.phase == CallPhase.ended) {
         state = const CallState();
       }
     });
-  }
-
-  void _cleanupMedia() {
-    _localStream?.getTracks().forEach((t) => t.stop());
-    _localStream?.dispose();
-    _localStream = null;
-    _pc?.close();
-    _pc = null;
-    _remoteDescSet = false;
-    _pendingCandidates.clear();
-    if (_renderersReady) {
-      localRenderer.srcObject = null;
-      remoteRenderer.srcObject = null;
-    }
   }
 }
 

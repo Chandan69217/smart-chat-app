@@ -35,6 +35,19 @@ export const callToggleVideoSocketSchema = z.object({
   enabled: z.boolean(),
 });
 
+export const callMediaStateSocketSchema = z.object({
+  to: idSchema.optional(),
+  callId: idSchema,
+  audioMuted: z.boolean().optional(),
+  videoEnabled: z.boolean().optional(),
+});
+
+export const callHoldSocketSchema = z.object({
+  to: idSchema.optional(),
+  callId: idSchema,
+  isOnHold: z.boolean().default(true),
+});
+
 export const callOfferSocketSchema = z.object({
   to: idSchema.optional(),
   callId: idSchema,

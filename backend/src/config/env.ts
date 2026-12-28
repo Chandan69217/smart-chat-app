@@ -18,6 +18,12 @@ const envSchema = z
       .transform((v) => v === 'true'),
     UPLOAD_DIR: z.string().min(1).default('./uploads'),
     MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(100).default(25),
+    STUN_URLS: z
+      .string()
+      .default('stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302'),
+    TURN_URL: z.string().optional(),
+    TURN_USERNAME: z.string().optional(),
+    TURN_CREDENTIAL: z.string().optional(),
   })
   .superRefine((val, ctx) => {
     if (val.NODE_ENV === 'production' && val.DEV_RETURN_OTP) {

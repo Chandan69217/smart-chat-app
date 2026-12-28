@@ -98,6 +98,59 @@ class _CallScreenState extends ConsumerState<CallScreen>
     ref.read(callManagerProvider.notifier).endCall();
   }
 
+  void _showAudioRouteSheet(CallState call) {
+    final manager = ref.read(callManagerProvider.notifier);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1C1624),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 12),
+            const Text(
+              'Audio Output',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 6),
+            for (final route in CallAudioRoute.values)
+              ListTile(
+                leading: Icon(
+                  switch (route) {
+                    CallAudioRoute.earpiece => Icons.phone_in_talk_rounded,
+                    CallAudioRoute.speaker => Icons.volume_up_rounded,
+                    CallAudioRoute.bluetooth => Icons.bluetooth_audio_rounded,
+                    CallAudioRoute.wired => Icons.headset_rounded,
+                  },
+                  color: Colors.white,
+                ),
+                title: Text(
+                  route.label,
+                  style: const TextStyle(color: Colors.white),
+                ),
+                trailing: call.audioRoute == route
+                    ? const Icon(Icons.check_circle_rounded,
+                        color: Color(0xFF22C55E))
+                    : null,
+                onTap: () {
+                  manager.setAudioRoute(route);
+                  Navigator.pop(ctx);
+                },
+              ),
+            const SizedBox(height: 10),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
@@ -277,10 +330,56 @@ class _CallScreenState extends ConsumerState<CallScreen>
                           ),
                         ),
                         const Spacer(),
-                        const SizedBox(width: 48),
+                        IconButton(
+                          tooltip: 'Audio output (${call.audioRoute.label})',
+                          icon: Icon(
+                            switch (call.audioRoute) {
+                              CallAudioRoute.bluetooth =>
+                                Icons.bluetooth_audio_rounded,
+                              CallAudioRoute.wired => Icons.headset_rounded,
+                              CallAudioRoute.speaker => Icons.volume_up_rounded,
+                              CallAudioRoute.earpiece =>
+                                Icons.phone_in_talk_rounded,
+                            },
+                            color: Colors.white,
+                            size: 22,
+                          ),
+                          onPressed: () => _showAudioRouteSheet(call),
+                        ),
                       ],
                     ),
                   ),
+                  if (call.remoteMuted && call.phase == CallPhase.connected)
+                    Container(
+                      margin: const EdgeInsets.only(top: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.mic_off_rounded,
+                            color: Colors.white,
+                            size: 14,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '$name is muted',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   if (showLocalFullScreen) ...[
                     const SizedBox(height: 20),
                     Text(
@@ -410,6 +509,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
                           active: call.muted,
                           onTap: () => manager.toggleMute(),
                         ),
+                        if (call.phase == CallPhase.connected)
+                          _CallButton(
+                            icon: call.isOnHold
+                                ? Icons.play_arrow_rounded
+                                : Icons.pause_rounded,
+                            tooltip: call.isOnHold ? 'Resume' : 'Hold',
+                            active: call.isOnHold,
+                            onTap: () => manager.toggleHold(),
+                          ),
                         if (call.videoEnabled)
                           _CallButton(
                             icon: Icons.cameraswitch_rounded,
@@ -520,7 +628,7 @@ class _AvatarCallPulse extends StatelessWidget {
           if (isRinging || isCalling)
             AnimatedBuilder(
               animation: controller,
-              builder: (_, __) {
+              builder: (_, _) {
                 final t = controller.value;
                 return Stack(
                   alignment: Alignment.center,
