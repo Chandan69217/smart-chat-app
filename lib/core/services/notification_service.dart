@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 /// Native OS notification wrapper powered by `flutter_local_notifications`.
@@ -16,9 +17,25 @@ class NotificationService {
 
   static const String messagesChannelId = 'candy_messages';
   static const String groupMessagesChannelId = 'candy_group_messages';
-  static const String callsChannelId = 'candy_calls';
+  static const String callsChannelId = 'candy_calls_v2';
   static const String missedCallsChannelId = 'candy_missed_calls';
   static const String generalChannelId = 'candy_general';
+
+  static const MethodChannel _lockScreenChannel =
+      MethodChannel('com.candy.messenger/lockscreen');
+
+  /// Enables/disables lock-screen wake & keep-screen-on flags during calls.
+  Future<void> setCallLockScreen(bool enabled) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _lockScreenChannel.invokeMethod<void>(
+        'setCallLockScreen',
+        {'enabled': enabled},
+      );
+    } catch (_) {
+      // Ignore if activity isn't attached yet (e.g. headless background isolate).
+    }
+  }
 
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
@@ -86,11 +103,12 @@ class NotificationService {
         const AndroidNotificationChannel(
           callsChannelId,
           'Incoming Calls',
-          description: 'Incoming voice and video calls',
+          description: 'Full-screen incoming voice and video calls',
           importance: Importance.max,
           playSound: true,
           enableVibration: true,
           showBadge: true,
+          audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
         ),
       );
       await androidPlugin.createNotificationChannel(
@@ -115,7 +133,81 @@ class NotificationService {
       );
     }
 
+    // Handle cold-start launches triggered by tapping a full-screen call intent
+    // or notification action button.
+    final launchDetails = await _plugin.getNotificationAppLaunchDetails();
+    if (launchDetails?.didNotificationLaunchApp ?? false) {
+      final resp = launchDetails?.notificationResponse;
+      if (resp != null) {
+        if (resp.actionId != null && resp.actionId!.isNotEmpty) {
+          onAction?.call(resp.actionId!, resp.payload);
+        } else if (resp.payload != null && resp.payload!.isNotEmpty) {
+          onTapRoute?.call(resp.payload);
+        }
+      }
+    }
+
     _initialized = true;
+  }
+
+  /// Displays a max-priority Android **full-screen intent** incoming call
+  /// notification (wakes the screen over the lock screen with Accept/Decline).
+  /// Call this from Socket.IO foreground/background handlers AND later from
+  /// your FCM background message handler once Firebase is configured.
+  Future<void> showIncomingCallFullScreen({
+    required int id,
+    required String callerName,
+    required bool isVideo,
+    String payload = '/incoming-call',
+  }) async {
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
+    if (!_initialized) await init();
+
+    final title = isVideo ? 'Incoming Video Call' : 'Incoming Voice Call';
+    final body = '$callerName is calling...';
+
+    final details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        callsChannelId,
+        'Incoming Calls',
+        channelDescription: 'Full-screen incoming voice and video calls',
+        importance: Importance.max,
+        priority: Priority.max,
+        category: AndroidNotificationCategory.call,
+        visibility: NotificationVisibility.public,
+        fullScreenIntent: true,
+        ongoing: true,
+        autoCancel: false,
+        playSound: true,
+        enableVibration: true,
+        timeoutAfter: 35000,
+        // Android Notification.FLAG_INSISTENT (4) repeats ring/vibration.
+        additionalFlags: Int32List.fromList(<int>[4]),
+        audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+        actions: const [
+          AndroidNotificationAction(
+            'accept_call',
+            'Accept',
+            showsUserInterface: true,
+            cancelNotification: true,
+          ),
+          AndroidNotificationAction(
+            'decline_call',
+            'Decline',
+            cancelNotification: true,
+          ),
+        ],
+      ),
+      iOS: const DarwinNotificationDetails(
+        presentAlert: true,
+        presentBadge: true,
+        presentSound: true,
+        interruptionLevel: InterruptionLevel.timeSensitive,
+      ),
+    );
+
+    await _plugin.show(id, title, body, details, payload: payload);
+    await setCallLockScreen(true);
   }
 
   Future<void> cancel(int id) async {

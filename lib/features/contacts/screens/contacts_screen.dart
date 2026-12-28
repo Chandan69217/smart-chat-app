@@ -12,7 +12,6 @@ import '../../../core/widgets/app_avatar.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_text_field.dart';
 import '../../../core/widgets/glass_surface.dart';
-import '../../../shared/widgets/app_drawer.dart';
 import '../../../shared/widgets/app_search_bar.dart';
 import '../../authentication/widgets/country_code_picker_sheet.dart';
 import '../../chats/providers/chats_provider.dart';
@@ -33,7 +32,6 @@ class ContactsScreen extends ConsumerStatefulWidget {
 
 class _ContactsScreenState extends ConsumerState<ContactsScreen> {
   final TextEditingController _searchController = TextEditingController();
-  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   bool _syncing = false;
 
   @override
@@ -396,8 +394,6 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
       ..sort((a, b) => a.name.compareTo(b.name));
 
     return Scaffold(
-      key: _scaffoldKey,
-      drawer: const AppDrawer(),
       backgroundColor: palette.background,
       floatingActionButton: FloatingActionButton(
         onPressed: _showAddContactSheet,
@@ -633,12 +629,18 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                     child: Row(
                       children: [
                         IconButton(
+                          tooltip: 'Back',
                           icon: Icon(
-                            Icons.menu_rounded,
+                            Icons.arrow_back_rounded,
                             color: palette.primary,
                           ),
-                          onPressed: () =>
-                              _scaffoldKey.currentState?.openDrawer(),
+                          onPressed: () {
+                            if (context.canPop()) {
+                              context.pop();
+                            } else {
+                              context.go('/chats');
+                            }
+                          },
                         ),
                         const SizedBox(width: 4),
                         Text(

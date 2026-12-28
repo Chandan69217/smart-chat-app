@@ -61,7 +61,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/feedback',
         builder: (context, state) => const FeedbackComponentsScreen(),
       ),
-      // 5-tab main messenger shell
+      // 4-tab main messenger shell (Chats · Status · Calls · Profile)
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {
           return _MessengerShell(navigationShell: navigationShell);
@@ -94,16 +94,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(
             routes: [
               GoRoute(
-                path: '/contacts',
-                builder: (context, state) => const ContactsScreen(),
-              ),
-            ],
-          ),
-          StatefulShellBranch(
-            routes: [
-              GoRoute(
-                path: '/settings',
-                builder: (context, state) => const SettingsScreen(),
+                path: '/profile',
+                builder: (context, state) =>
+                    const EditProfileScreen(asTab: true),
               ),
             ],
           ),
@@ -111,11 +104,19 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       // Focused routes (global bottom nav suppressed)
       GoRoute(
+        path: '/settings',
+        builder: (context, state) => const SettingsScreen(),
+      ),
+      GoRoute(
         path: '/chats/:chatId',
         builder: (context, state) {
           final chatId = state.pathParameters['chatId'] ?? 'julianne-moore';
           return ChatDetailScreen(chatId: chatId);
         },
+      ),
+      GoRoute(
+        path: '/contacts',
+        builder: (context, state) => const ContactsScreen(),
       ),
       GoRoute(
         path: '/contacts/:contactId',

@@ -325,13 +325,14 @@ class CallLogBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final viewEntry = entry.forViewer(isOutgoing: isOutgoing);
     final fg =
         isOutgoing ? palette.onOutgoingBubble : palette.onIncomingBubble;
-    final accentColor = entry.isMissed
+    final accentColor = viewEntry.isMissed
         ? palette.error
         : (isOutgoing ? fg : palette.online);
 
-    final iconData = switch ((entry.isVideo, entry.direction)) {
+    final iconData = switch ((viewEntry.isVideo, viewEntry.direction)) {
       (true, CallDirection.missed) => Icons.missed_video_call_rounded,
       (true, _) => Icons.videocam_rounded,
       (false, CallDirection.missed) => Icons.call_missed_rounded,
@@ -347,7 +348,7 @@ class CallLogBubble extends StatelessWidget {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: entry.isMissed
+              color: viewEntry.isMissed
                   ? palette.error.withValues(alpha: isOutgoing ? 0.28 : 0.14)
                   : fg.withValues(alpha: 0.15),
               shape: BoxShape.circle,
@@ -360,7 +361,7 @@ class CallLogBubble extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  entry.title,
+                  viewEntry.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -371,7 +372,7 @@ class CallLogBubble extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  entry.subtitle,
+                  viewEntry.subtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(

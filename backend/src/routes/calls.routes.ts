@@ -201,10 +201,31 @@ callsRouter.post('/link', (_req, res) => {
   res.json({ success: true, link: `https://call.candy.app/${code}` });
 });
 
+callsRouter.delete(
+  '/:id',
+  validate({ params: idParamSchema }),
+  async (req: AuthRequest, res, next) => {
+    try {
+      const userId = req.userId!;
+      await prisma.callRecord.deleteMany({
+        where: {
+          id: String(req.params.id),
+          OR: [{ callerId: userId }, { calleeId: userId }],
+        },
+      });
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 callsRouter.delete('/', async (req: AuthRequest, res, next) => {
   try {
     await prisma.callRecord.deleteMany({
-      where: { callerId: req.userId! },
+      where: {
+        OR: [{ callerId: req.userId! }, { calleeId: req.userId! }],
+      },
     });
     res.json({ success: true });
   } catch (err) {

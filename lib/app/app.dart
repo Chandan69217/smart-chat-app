@@ -41,6 +41,10 @@ class _SmartChatAppState extends ConsumerState<SmartChatApp>
             }
           } else if (actionId == 'open_calls') {
             ref.read(appRouterProvider).push('/calls');
+          } else if (actionId == 'accept_call') {
+            ref.read(callManagerProvider.notifier).acceptIncomingCall();
+          } else if (actionId == 'decline_call') {
+            ref.read(callManagerProvider.notifier).rejectIncomingCall();
           } else if (actionId == 'end_call') {
             ref.read(callManagerProvider.notifier).endCall();
           } else if (actionId == 'return_call' &&
@@ -60,9 +64,11 @@ class _SmartChatAppState extends ConsumerState<SmartChatApp>
         ref.read(appRouterProvider).push(route);
       };
       if (ref.read(authTokenProvider) != null) {
-        ref.read(socketServiceProvider).connect();
-        ref.read(authApiProvider).hydrateFromServer();
-        ref.read(authApiProvider).updatePresence('ONLINE');
+        ref.read(authApiProvider).hydrateFromCache().then((_) {
+          ref.read(socketServiceProvider).connect();
+          ref.read(authApiProvider).hydrateFromServer();
+          ref.read(authApiProvider).updatePresence('ONLINE');
+        });
       }
     });
   }

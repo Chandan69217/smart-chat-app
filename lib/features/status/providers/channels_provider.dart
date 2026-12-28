@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/services/offline_cache_service.dart';
 
 class ChannelItem {
   const ChannelItem({
@@ -41,10 +42,22 @@ class ChannelsNotifier extends Notifier<List<ChannelItem>> {
 
   void clearLocal() => state = const [];
 
+  Future<void> loadFromCache() async {
+    final raw = await ref.read(offlineCacheProvider).readList('channels');
+    if (raw != null && raw.isNotEmpty && state.isEmpty) {
+      _applyRaw(raw);
+    }
+  }
+
   Future<void> refresh() async {
     if (ref.read(authTokenProvider) == null) return;
     final json = await ref.read(apiClientProvider).get('/channels');
     final raw = (json['channels'] as List<dynamic>? ?? []);
+    ref.read(offlineCacheProvider).writeJson('channels', raw);
+    _applyRaw(raw);
+  }
+
+  void _applyRaw(List<dynamic> raw) {
     state = raw.map((e) {
       final m = e as Map<String, dynamic>;
       return ChannelItem(

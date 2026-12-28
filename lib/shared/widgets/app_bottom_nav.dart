@@ -4,8 +4,8 @@ import '../../app/theme/app_dimensions.dart';
 import '../../core/extensions/context_extensions.dart';
 import '../../core/widgets/glass_surface.dart';
 
-/// 5-tab frosted glass bottom navigation bar:
-/// Chats · Status · Calls · Contacts · Settings
+/// 4-tab frosted glass bottom navigation bar:
+/// Chats · Status · Calls · Profile
 class AppBottomNav extends StatelessWidget {
   const AppBottomNav({
     super.key,
@@ -38,14 +38,9 @@ class AppBottomNav extends StatelessWidget {
         label: 'Calls',
       ),
       (
-        icon: Icons.group_outlined,
-        activeIcon: Icons.group_rounded,
-        label: 'Contacts',
-      ),
-      (
-        icon: Icons.settings_outlined,
-        activeIcon: Icons.settings_rounded,
-        label: 'Settings',
+        icon: Icons.person_outline_rounded,
+        activeIcon: Icons.person_rounded,
+        label: 'Profile',
       ),
     ];
 
@@ -59,11 +54,11 @@ class AppBottomNav extends StatelessWidget {
         ),
       ),
       child: Padding(
-        padding: EdgeInsets.only(bottom: bottomInset),
+        padding: EdgeInsets.fromLTRB(12, 6, 12, 6 + bottomInset),
         child: SizedBox(
-          height: AppDimensions.bottomNavHeight,
+          height: AppDimensions.bottomNavHeight - 12,
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: List.generate(items.length, (index) {
               final item = items[index];
               final isSelected = index == currentIndex;
@@ -71,49 +66,52 @@ class AppBottomNav extends StatelessWidget {
                   isSelected ? palette.primary : palette.onSurfaceVariant;
 
               return Expanded(
-                child: InkWell(
-                  onTap: () => onTap(index),
-                  splashColor: palette.primary.withValues(alpha: 0.08),
-                  highlightColor: Colors.transparent,
-                  child: Center(
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? palette.primary.withValues(alpha: 0.12)
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(
-                          AppDimensions.radiusFull,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: InkWell(
+                    onTap: () => onTap(index),
+                    borderRadius: BorderRadius.circular(22),
+                    splashColor: palette.primary.withValues(alpha: 0.08),
+                    highlightColor: Colors.transparent,
+                    child: Center(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        constraints: const BoxConstraints(minWidth: 68),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 9,
                         ),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            isSelected ? item.activeIcon : item.icon,
-                            color: fgColor,
-                            size: 22,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            item.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: context.textTheme.labelSmall?.copyWith(
-                              fontSize: 10,
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? palette.primary.withValues(alpha: 0.14)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(22),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isSelected ? item.activeIcon : item.icon,
                               color: fgColor,
-                              fontWeight: isSelected
-                                  ? FontWeight.w800
-                                  : FontWeight.w500,
-                              letterSpacing: 0.1,
+                              size: 23,
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 4),
+                            Text(
+                              item.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.textTheme.labelSmall?.copyWith(
+                                fontSize: 11,
+                                color: fgColor,
+                                fontWeight: isSelected
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                                letterSpacing: 0.15,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

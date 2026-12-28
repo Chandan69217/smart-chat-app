@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/services/offline_cache_service.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../models/status_update.dart';
 
@@ -12,10 +13,22 @@ class StatusNotifier extends Notifier<List<ContactStatusGroup>> {
 
   void clearLocal() => state = const [];
 
+  Future<void> loadFromCache() async {
+    final raw = await ref.read(offlineCacheProvider).readList('statuses');
+    if (raw != null && raw.isNotEmpty && state.isEmpty) {
+      _applyRaw(raw);
+    }
+  }
+
   Future<void> refresh() async {
     if (ref.read(authTokenProvider) == null) return;
     final json = await ref.read(apiClientProvider).get('/status');
     final raw = (json['statuses'] as List<dynamic>? ?? []);
+    ref.read(offlineCacheProvider).writeJson('statuses', raw);
+    _applyRaw(raw);
+  }
+
+  void _applyRaw(List<dynamic> raw) {
     state = raw.map((e) {
       final g = e as Map<String, dynamic>;
       final itemsRaw = (g['items'] as List<dynamic>? ?? []);

@@ -12,6 +12,21 @@ class CallLogEntry {
   final CallDirection direction;
   final String detail;
 
+  /// Returns a copy adjusted to the viewer's perspective from the single shared
+  /// chat message (`isOutgoing == true` means the viewer placed the call).
+  CallLogEntry forViewer({required bool isOutgoing}) {
+    final effectiveDirection = isOutgoing
+        ? CallDirection.outgoing
+        : (direction == CallDirection.missed
+            ? CallDirection.missed
+            : CallDirection.incoming);
+    return CallLogEntry(
+      isVideo: isVideo,
+      direction: effectiveDirection,
+      detail: detail,
+    );
+  }
+
   bool get isMissed => direction == CallDirection.missed;
 
   String get title {

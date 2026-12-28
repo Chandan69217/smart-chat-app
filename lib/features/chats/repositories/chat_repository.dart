@@ -10,21 +10,29 @@ class ChatRepository {
 
   final ApiClient _api;
 
-  Future<List<ChatThread>> fetchThreads() async {
+  Future<List<dynamic>> fetchThreadsRaw() async {
     final json = await _api.get('/chats');
-    final rawList = (json['chats'] as List<dynamic>? ?? []);
-    return rawList
-        .map((e) => _parseThread(e as Map<String, dynamic>))
-        .toList();
+    return (json['chats'] as List<dynamic>? ?? []);
   }
 
-  Future<List<ChatMessage>> fetchMessages(String threadId) async {
+  List<ChatThread> parseThreads(List<dynamic> rawList) => rawList
+      .map((e) => _parseThread(e as Map<String, dynamic>))
+      .toList();
+
+  Future<List<ChatThread>> fetchThreads() async =>
+      parseThreads(await fetchThreadsRaw());
+
+  Future<List<dynamic>> fetchMessagesRaw(String threadId) async {
     final json = await _api.get('/chats/$threadId/messages');
-    final rawList = (json['messages'] as List<dynamic>? ?? []);
-    return rawList
-        .map((e) => parseMessage(e as Map<String, dynamic>))
-        .toList();
+    return (json['messages'] as List<dynamic>? ?? []);
   }
+
+  List<ChatMessage> parseMessages(List<dynamic> rawList) => rawList
+      .map((e) => parseMessage(e as Map<String, dynamic>))
+      .toList();
+
+  Future<List<ChatMessage>> fetchMessages(String threadId) async =>
+      parseMessages(await fetchMessagesRaw(threadId));
 
   Future<ChatMessage> sendMessage(String threadId, ChatMessage msg) async {
     final json = await _api.post('/chats/$threadId/messages', body: {

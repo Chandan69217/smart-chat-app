@@ -3,6 +3,7 @@ import 'package:flutter_contacts/flutter_contacts.dart' as fc;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/services/offline_cache_service.dart';
 import '../../../core/services/permission_service.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../../chats/providers/chats_provider.dart';
@@ -17,13 +18,24 @@ class ContactsNotifier extends Notifier<List<Contact>> {
 
   void clearLocal() => state = const [];
 
+  Future<void> loadFromCache() async {
+    final cached = await ref.read(offlineCacheProvider).readList('contacts');
+    if (cached != null && cached.isNotEmpty && state.isEmpty) {
+      _applyServerList(cached);
+    }
+  }
+
   Future<void> refresh({String? query}) async {
     if (ref.read(authTokenProvider) == null) return;
     final json = await ref.read(apiClientProvider).get(
           '/contacts',
           query: query != null && query.isNotEmpty ? {'q': query} : null,
         );
-    _applyServerList(json['contacts'] as List<dynamic>? ?? []);
+    final raw = json['contacts'] as List<dynamic>? ?? [];
+    if (query == null || query.isEmpty) {
+      ref.read(offlineCacheProvider).writeJson('contacts', raw);
+    }
+    _applyServerList(raw);
   }
 
   static String? _normalizeSyncPhone(String raw) {
@@ -103,7 +115,9 @@ class ContactsNotifier extends Notifier<List<Contact>> {
         '/contacts/sync',
         body: {'contacts': payload},
       );
-      _applyServerList(res['contacts'] as List<dynamic>? ?? []);
+      final syncedRaw = res['contacts'] as List<dynamic>? ?? [];
+      ref.read(offlineCacheProvider).writeJson('contacts', syncedRaw);
+      _applyServerList(syncedRaw);
       // Immediately refresh chats & statuses so saved phonebook names and
       // mutual WhatsApp status visibility update everywhere right away.
       await Future.wait([

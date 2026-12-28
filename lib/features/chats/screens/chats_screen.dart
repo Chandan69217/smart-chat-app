@@ -6,10 +6,8 @@ import '../../../app/theme/app_dimensions.dart';
 import '../../../core/extensions/context_extensions.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../../../core/widgets/glass_surface.dart';
-import '../../../shared/widgets/app_drawer.dart';
 import '../../../shared/widgets/app_search_bar.dart';
 import '../../contacts/providers/contacts_provider.dart';
-import '../../notifications/providers/notifications_provider.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../models/chat_thread.dart';
 import '../providers/chats_provider.dart';
@@ -28,7 +26,6 @@ class ChatsScreen extends ConsumerStatefulWidget {
 
 class _ChatsScreenState extends ConsumerState<ChatsScreen> {
   final TextEditingController _searchController = TextEditingController();
-  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   bool _showArchived = false;
   bool _lockedUnlocked = false;
 
@@ -62,16 +59,13 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
             Text(
               thread.name,
               style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                    color: palette.onSurface,
-                    fontWeight: FontWeight.w800,
-                  ),
+                color: palette.onSurface,
+                fontWeight: FontWeight.w800,
+              ),
             ),
             const SizedBox(height: 8),
             ListTile(
-              leading: Icon(
-                Icons.push_pin_outlined,
-                color: palette.primary,
-              ),
+              leading: Icon(Icons.push_pin_outlined, color: palette.primary),
               title: Text(thread.isPinned ? 'Unpin chat' : 'Pin chat'),
               onTap: () {
                 ref.read(chatsProvider.notifier).togglePin(thread.id);
@@ -123,7 +117,9 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
                     : Icons.archive_outlined,
                 color: palette.secondary,
               ),
-              title: Text(thread.isArchived ? 'Unarchive chat' : 'Archive chat'),
+              title: Text(
+                thread.isArchived ? 'Unarchive chat' : 'Archive chat',
+              ),
               onTap: () {
                 ref.read(chatsProvider.notifier).toggleArchive(thread.id);
                 Navigator.pop(ctx);
@@ -197,13 +193,14 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
     final topInset = MediaQuery.paddingOf(context).top;
 
     return Scaffold(
-      key: _scaffoldKey,
-      drawer: const AppDrawer(),
       backgroundColor: palette.background,
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => showNewChatSheet(context, ref),
-        tooltip: 'New chat or group',
-        child: const Icon(Icons.chat_rounded, size: 24),
+      floatingActionButton: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+        child: FloatingActionButton(
+          onPressed: () => context.push('/contacts'),
+          tooltip: 'New chat from contacts',
+          child: const Icon(Icons.chat_rounded, size: 24),
+        ),
       ),
       body: Stack(
         children: [
@@ -256,8 +253,9 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
                             side: BorderSide(
                               color: filter == item.$1
                                   ? palette.primary
-                                  : palette.outlineVariant
-                                      .withValues(alpha: 0.4),
+                                  : palette.outlineVariant.withValues(
+                                      alpha: 0.4,
+                                    ),
                             ),
                             shape: const StadiumBorder(),
                             onSelected: (_) => ref
@@ -409,7 +407,9 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
                         Icon(
                           Icons.chat_bubble_outline_rounded,
                           size: 48,
-                          color: palette.onSurfaceVariant.withValues(alpha: 0.4),
+                          color: palette.onSurfaceVariant.withValues(
+                            alpha: 0.4,
+                          ),
                         ),
                         const SizedBox(height: 12),
                         Text(
@@ -466,15 +466,7 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: Row(
                       children: [
-                        IconButton(
-                          icon: Icon(
-                            Icons.menu_rounded,
-                            color: palette.primary,
-                          ),
-                          onPressed: () =>
-                              _scaffoldKey.currentState?.openDrawer(),
-                        ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 8),
                         Text(
                           'Candy Chats',
                           style: context.textTheme.headlineMedium?.copyWith(
@@ -483,48 +475,86 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
                           ),
                         ),
                         const Spacer(),
-                        Consumer(
-                          builder: (context, ref, _) {
-                            final unread = ref.watch(
-                              unreadNotificationsCountProvider,
-                            );
-                            return IconButton(
-                              tooltip: 'Notifications',
-                              onPressed: () => context.push('/notifications'),
-                              icon: Badge(
-                                isLabelVisible: unread > 0,
-                                label: Text(unread > 99 ? '99+' : '$unread'),
-                                child: Icon(
-                                  Icons.notifications_outlined,
-                                  color: palette.primary,
-                                ),
-                              ),
-                            );
+                        PopupMenuButton<String>(
+                          tooltip: 'Menu',
+                          icon: Icon(
+                            Icons.more_vert_rounded,
+                            color: palette.primary,
+                          ),
+                          onSelected: (value) {
+                            switch (value) {
+                              case 'new_group':
+                                showNewChatSheet(context, ref);
+                              case 'broadcast':
+                                context.push('/broadcast');
+                              case 'starred':
+                                context.push('/starred');
+                              case 'read_all':
+                                final count = ref
+                                    .read(chatsProvider.notifier)
+                                    .markAllAsRead();
+                                showAppSnackBar(
+                                  context,
+                                  count == 0
+                                      ? 'All chats are already read'
+                                      : 'Marked $count chat${count == 1 ? '' : 's'} as read',
+                                );
+                              case 'settings':
+                                context.push('/settings');
+                            }
                           },
-                        ),
-                        IconButton(
-                          tooltip: 'Broadcast',
-                          icon: Icon(
-                            Icons.campaign_outlined,
-                            color: palette.primary,
-                          ),
-                          onPressed: () => context.push('/broadcast'),
-                        ),
-                        IconButton(
-                          tooltip: 'New Group',
-                          icon: Icon(
-                            Icons.group_add_outlined,
-                            color: palette.primary,
-                          ),
-                          onPressed: () => showNewChatSheet(context, ref),
-                        ),
-                        IconButton(
-                          tooltip: 'Starred Messages',
-                          icon: Icon(
-                            Icons.star_outline_rounded,
-                            color: palette.primary,
-                          ),
-                          onPressed: () => context.push('/starred'),
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'new_group',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.group_add_outlined, size: 20),
+                                  SizedBox(width: 12),
+                                  Text('New group'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'broadcast',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.campaign_outlined, size: 20),
+                                  SizedBox(width: 12),
+                                  Text('Broadcast'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'starred',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.star_outline_rounded, size: 20),
+                                  SizedBox(width: 12),
+                                  Text('Starred'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'read_all',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.done_all_rounded, size: 20),
+                                  SizedBox(width: 12),
+                                  Text('Read all'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'settings',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.settings_outlined, size: 20),
+                                  SizedBox(width: 12),
+                                  Text('Settings'),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),

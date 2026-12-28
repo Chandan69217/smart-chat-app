@@ -6,6 +6,7 @@ import '../../../core/network/api_client.dart';
 import '../../../core/network/socket_service.dart';
 import '../../../core/network/upload_service.dart';
 import '../../../core/services/app_storage.dart';
+import '../../../core/services/offline_cache_service.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../../../shared/models/user_profile.dart';
 import '../../calls/providers/calls_provider.dart';
@@ -174,6 +175,19 @@ class AuthApiService {
     }
   }
 
+  /// Loads cached chats (and messages), contacts, calls, statuses, channels,
+  /// and settings from local disk immediately so the app works offline.
+  Future<void> hydrateFromCache() async {
+    await Future.wait([
+      _ref.read(chatsProvider.notifier).loadFromCache(),
+      _ref.read(contactsProvider.notifier).loadFromCache(),
+      _ref.read(callsProvider.notifier).loadFromCache(),
+      _ref.read(statusProvider.notifier).loadFromCache(),
+      _ref.read(channelsProvider.notifier).loadFromCache(),
+      _ref.read(appSettingsProvider.notifier).loadFromCache(),
+    ]);
+  }
+
   Future<void> hydrateFromServer() async {
     if (_ref.read(authTokenProvider) == null) return;
     try {
@@ -210,6 +224,7 @@ class AuthApiService {
     // Note: intentionally does NOT reset onboardingCompleted so onboarding never repeats!
     _ref.read(authTokenProvider.notifier).setToken(null);
     _ref.read(appStorageProvider).setUserJson(null);
+    _ref.read(offlineCacheProvider).clearAll();
     _ref.read(chatsProvider.notifier).clearLocal();
     _ref.read(contactsProvider.notifier).clearLocal();
     _ref.read(callsProvider.notifier).clearLocal();

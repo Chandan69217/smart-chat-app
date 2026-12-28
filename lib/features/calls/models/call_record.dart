@@ -10,6 +10,7 @@ class CallRecord {
     required this.isVideo,
     required this.direction,
     this.durationLabel,
+    this.timestamp,
   });
 
   final String id;
@@ -20,4 +21,7 @@ class CallRecord {
   final bool isVideo;
   final CallDirection direction;
   final String? durationLabel;
+  final DateTime? timestamp;
+
+  bool get isMissed => direction == CallDirection.missed;
 }

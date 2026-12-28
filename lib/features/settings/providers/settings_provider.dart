@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/disappearing_timers.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/network/upload_service.dart';
+import '../../../core/services/offline_cache_service.dart';
 import '../../../core/services/secure_storage_service.dart';
 
 enum PrivacyVisibility {
@@ -129,11 +130,21 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
   @override
   AppSettingsState build() => const AppSettingsState();
 
+  Future<void> loadFromCache() async {
+    final s = await ref.read(offlineCacheProvider).readMap('settings');
+    if (s != null) _applyServerMap(s);
+  }
+
   Future<void> refresh() async {
     if (ref.read(authTokenProvider) == null) return;
     final json = await ref.read(apiClientProvider).get('/settings');
     final s = json['settings'] as Map<String, dynamic>?;
     if (s == null) return;
+    ref.read(offlineCacheProvider).writeJson('settings', s);
+    _applyServerMap(s);
+  }
+
+  void _applyServerMap(Map<String, dynamic> s) {
     final devicesRaw = (s['linkedDevices'] as List<dynamic>? ?? []);
     final hasPin = s['hasChatLockPin'] as bool? ?? false;
     ref.read(secureStorageProvider).writeHasChatLockPin(hasPin).catchError((_) {});

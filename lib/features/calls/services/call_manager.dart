@@ -240,14 +240,11 @@ class CallManager extends Notifier<CallState> {
     _startRingAlert(isIncoming: true);
     _startTimeoutTimer(callId, isIncoming: true);
 
-    NotificationService.instance.show(
+    NotificationService.instance.showIncomingCallFullScreen(
       id: callId.hashCode & 0x7fffffff,
-      title: isVideo ? 'Incoming Video Call' : 'Incoming Voice Call',
-      body: '$callerName is calling...',
-      channelId: NotificationService.callsChannelId,
+      callerName: callerName,
+      isVideo: isVideo,
       payload: '/incoming-call',
-      playSound: true,
-      vibrate: true,
     );
 
     onNavigate?.call('/incoming-call');
@@ -614,6 +611,7 @@ class CallManager extends Notifier<CallState> {
     _ringtone.stop();
     _cancelTimers();
     NotificationService.instance.cancel(ongoingNotificationId);
+    NotificationService.instance.setCallLockScreen(false);
 
     if (wasActive && peerId.isNotEmpty) {
       final finalDir = direction ?? defaultDir;
@@ -631,41 +629,49 @@ class CallManager extends Notifier<CallState> {
           vibrate: true,
         );
       }
-      ref.read(callsProvider.notifier).logCall(
-            contactId: peerId,
-            contactName: peerName,
-            avatarPath: peerAvatar,
-            isVideo: isVideo,
-            direction: finalDir,
-            durationLabel: dur,
-          );
-
-      final threads = ref.read(chatsProvider);
-      final match = threads.where(
-        (t) =>
-            !t.isGroup &&
-            (t.id == state.peerId ||
-                t.id == peerId ||
-                t.name.toLowerCase() == peerName.toLowerCase()),
-      );
-      if (match.isNotEmpty) {
-        final encoded = CallLogCodec.encode(
-          isVideo: isVideo,
-          direction: finalDir,
-          durationLabel: dur,
-          statusLabel: reason,
-        );
-        ref.read(chatsProvider.notifier).sendRichMessage(
-              match.first.id,
-              ChatMessage(
-                id: 'call_${DateTime.now().microsecondsSinceEpoch}',
-                text: encoded,
-                timeLabel: formatTimeOfDay(DateTime.now()),
-                isOutgoing: !state.isIncoming,
-                type: MessageType.text,
-                deliveryStatus: MessageDeliveryStatus.delivered,
-              ),
+      // Only the caller writes the single shared call history record and
+      // in-chat call log bubble so neither user sees duplicate outgoing +
+      // incoming entries. Each viewer's CallLogBubble derives its own
+      // perspective from `message.isOutgoing`.
+      if (!state.isIncoming) {
+        final recordDir = dur != null ? CallDirection.outgoing : CallDirection.missed;
+        ref.read(callsProvider.notifier).logCall(
+              contactId: peerId,
+              contactName: peerName,
+              avatarPath: peerAvatar,
+              isVideo: isVideo,
+              direction: recordDir,
+              durationLabel: dur,
             );
+
+        final threads = ref.read(chatsProvider);
+        final match = threads.where(
+          (t) =>
+              !t.isGroup &&
+              (t.peerUserId == peerId ||
+                  t.id == state.peerId ||
+                  t.id == peerId ||
+                  t.name.toLowerCase() == peerName.toLowerCase()),
+        );
+        if (match.isNotEmpty) {
+          final encoded = CallLogCodec.encode(
+            isVideo: isVideo,
+            direction: recordDir,
+            durationLabel: dur,
+            statusLabel: reason,
+          );
+          ref.read(chatsProvider.notifier).sendRichMessage(
+                match.first.id,
+                ChatMessage(
+                  id: 'call_${state.callId ?? DateTime.now().microsecondsSinceEpoch}',
+                  text: encoded,
+                  timeLabel: formatTimeOfDay(DateTime.now()),
+                  isOutgoing: true,
+                  type: MessageType.text,
+                  deliveryStatus: MessageDeliveryStatus.sending,
+                ),
+              );
+        }
       }
     }
 

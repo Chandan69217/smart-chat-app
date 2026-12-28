@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/services/offline_cache_service.dart';
 import '../../../core/utils/app_formatters.dart';
 import '../models/chat_message.dart';
 import '../models/chat_thread.dart';
@@ -21,12 +22,37 @@ class ChatsNotifier extends Notifier<List<ChatThread>> {
 
   void clearLocal() => state = const [];
 
+  /// Hydrates threads and any previously cached messages from disk immediately
+  /// so the app opens populated even with zero internet connectivity.
+  Future<void> loadFromCache() async {
+    final cache = ref.read(offlineCacheProvider);
+    final rawThreads = await cache.readList('chats_threads');
+    if (rawThreads == null || rawThreads.isEmpty) return;
+
+    final parsedThreads = _repo.parseThreads(rawThreads);
+    final hydrated = <ChatThread>[];
+    for (final thread in parsedThreads) {
+      final rawMsgs = await cache.readList('chat_messages_${thread.id}');
+      if (rawMsgs != null && rawMsgs.isNotEmpty) {
+        final msgs = _repo.parseMessages(rawMsgs);
+        hydrated.add(thread.copyWith(messages: msgs));
+      } else {
+        hydrated.add(thread);
+      }
+    }
+    if (state.isEmpty) {
+      state = hydrated;
+    }
+  }
+
   /// Refreshes the thread list from `/api/chats` WITHOUT wiping out already
   /// loaded messages in open threads (prevents previous messages disappearing
   /// when Socket.IO emits `message:new` / `presence:update`).
   Future<void> refresh() async {
     if (ref.read(authTokenProvider) == null) return;
-    final fetched = await _repo.fetchThreads();
+    final rawFetched = await _repo.fetchThreadsRaw();
+    ref.read(offlineCacheProvider).writeJson('chats_threads', rawFetched);
+    final fetched = _repo.parseThreads(rawFetched);
     final existingById = {for (final t in state) t.id: t};
 
     state = fetched.map((incoming) {
@@ -57,12 +83,32 @@ class ChatsNotifier extends Notifier<List<ChatThread>> {
   }
 
   Future<void> loadMessages(String threadId) async {
+    final cache = ref.read(offlineCacheProvider);
+    // Show cached messages immediately before hitting the network.
+    final cachedRaw = await cache.readList('chat_messages_$threadId');
+    if (cachedRaw != null && cachedRaw.isNotEmpty) {
+      final cachedMsgs = _repo.parseMessages(cachedRaw);
+      state = [
+        for (final t in state)
+          if (t.id == threadId && t.messages.length <= cachedMsgs.length)
+            t.copyWith(messages: cachedMsgs)
+          else
+            t,
+      ];
+    }
+
     if (ref.read(authTokenProvider) == null) return;
-    final messages = await _repo.fetchMessages(threadId);
-    state = [
-      for (final t in state)
-        if (t.id == threadId) t.copyWith(messages: messages) else t,
-    ];
+    try {
+      final raw = await _repo.fetchMessagesRaw(threadId);
+      cache.writeJson('chat_messages_$threadId', raw);
+      final messages = _repo.parseMessages(raw);
+      state = [
+        for (final t in state)
+          if (t.id == threadId) t.copyWith(messages: messages) else t,
+      ];
+    } catch (_) {
+      // Offline: keep cached messages visible.
+    }
   }
 
   /// Applies a live `message:new` Socket.IO event without refetching the whole list.
@@ -166,6 +212,25 @@ class ChatsNotifier extends Notifier<List<ChatThread>> {
     if (ref.read(authTokenProvider) != null) {
       _repo.markRead(threadId).catchError((_) {});
     }
+  }
+
+  /// Marks every chat thread with unread messages as read.
+  int markAllAsRead() {
+    final unreadIds = [
+      for (final t in state)
+        if (t.unreadCount > 0) t.id,
+    ];
+    if (unreadIds.isEmpty) return 0;
+    state = [
+      for (final thread in state)
+        thread.unreadCount > 0 ? thread.copyWith(unreadCount: 0) : thread,
+    ];
+    if (ref.read(authTokenProvider) != null) {
+      for (final id in unreadIds) {
+        _repo.markRead(id).catchError((_) {});
+      }
+    }
+    return unreadIds.length;
   }
 
   void markAsUnread(String threadId) {
