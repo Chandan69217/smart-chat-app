@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
@@ -50,6 +53,16 @@ class SocketService {
           .enableReconnection()
           .build(),
     );
+
+    socket.onConnect((_) {
+      debugPrint('[Socket] connected to ${socketBaseUrl()}');
+    });
+    socket.onConnectError((err) {
+      debugPrint('[Socket] connect_error: $err');
+    });
+    socket.onDisconnect((reason) {
+      debugPrint('[Socket] disconnected: $reason');
+    });
 
     socket.on('notification:new', (data) {
       if (data is Map) {
@@ -109,9 +122,15 @@ class SocketService {
       }
     });
 
-    socket.on('presence:update', (_) {
+    socket.on('presence:update', (data) {
+      if (data is Map) {
+        _ref
+            .read(chatsProvider.notifier)
+            .handlePresenceUpdate(Map<String, dynamic>.from(data));
+      } else {
+        _ref.read(chatsProvider.notifier).refresh().catchError((_) {});
+      }
       _ref.read(contactsProvider.notifier).refresh().catchError((_) {});
-      _ref.read(chatsProvider.notifier).refresh().catchError((_) {});
     });
 
     socket.on('profile:updated', (_) {
@@ -227,6 +246,39 @@ class SocketService {
     });
 
     _socket = socket;
+  }
+
+  /// Ensures Socket.IO is connected before sending critical signaling events
+  /// such as `call:invite` or `call:accept`. Returns `false` if timed out.
+  Future<bool> ensureConnected({
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
+    if (_socket?.connected ?? false) return true;
+    if (_socket == null) {
+      connect();
+    } else {
+      _socket!.connect();
+    }
+    final socket = _socket;
+    if (socket == null) return false;
+
+    final completer = Completer<bool>();
+    Timer? timer;
+    void onConnect(dynamic _) {
+      if (!completer.isCompleted) {
+        timer?.cancel();
+        completer.complete(true);
+      }
+    }
+
+    socket.once('connect', onConnect);
+    timer = Timer(timeout, () {
+      if (!completer.isCompleted) {
+        socket.off('connect', onConnect);
+        completer.complete(socket.connected);
+      }
+    });
+    return completer.future;
   }
 
   void emit(String event, Map<String, dynamic> data) {

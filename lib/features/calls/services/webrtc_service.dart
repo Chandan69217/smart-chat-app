@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../../core/network/api_client.dart';
@@ -32,11 +33,13 @@ class WebRtcService {
     _renderersReady = true;
   }
 
-  /// Fetches STUN/TURN configuration from `/api/calls/ice-servers` when online,
-  /// falling back to Google STUN servers so calls still work without Coturn.
+  /// Fetches STUN/TURN configuration from `/api/calls/ice-servers` with a short
+  /// timeout so call setup never stalls on slow/cold-start HTTP responses.
   Future<void> refreshIceServers(ApiClient api) async {
     try {
-      final res = await api.get('/calls/ice-servers');
+      final res = await api
+          .get('/calls/ice-servers')
+          .timeout(const Duration(seconds: 3));
       final raw = res['iceServers'];
       if (raw is List && raw.isNotEmpty) {
         _cachedIceServers = raw
@@ -44,7 +47,8 @@ class WebRtcService {
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[WebRTC] ICE server fetch fallback to STUN: $e');
       _cachedIceServers = _defaultIceServers;
     }
   }
@@ -70,7 +74,8 @@ class WebRtcService {
       _localStream = stream;
       localRenderer.srcObject = stream;
       return true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[WebRTC] openLocalMedia failed: $e');
       return false;
     }
   }
@@ -94,10 +99,16 @@ class WebRtcService {
     pc.onIceCandidate = (c) {
       if (c.candidate != null) onIceCandidate(c);
     };
-    pc.onTrack = (event) {
+    pc.onTrack = (event) async {
       if (event.streams.isNotEmpty) {
         remoteRenderer.srcObject = event.streams.first;
         onRemoteStream(event.streams.first);
+      } else {
+        final fallbackStream =
+            remoteRenderer.srcObject ?? await createLocalMediaStream('remote');
+        await fallbackStream.addTrack(event.track);
+        remoteRenderer.srcObject = fallbackStream;
+        onRemoteStream(fallbackStream);
       }
     };
     pc.onConnectionState = onConnectionState;

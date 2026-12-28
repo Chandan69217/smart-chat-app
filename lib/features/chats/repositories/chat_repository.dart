@@ -154,6 +154,25 @@ class ChatRepository {
   ChatThread _parseThread(Map<String, dynamic> map) {
     final lastRaw = map['lastMessage'] as Map<String, dynamic>?;
     final lastMsg = lastRaw == null ? null : parseMessage(lastRaw);
+    final isGroup = map['isGroup'] as bool? ?? false;
+    final status = _parsePresence(map['status'] as String?);
+    final lastSeenRaw = map['lastSeenAt'] as String?;
+    final lastSeenAt =
+        lastSeenRaw != null ? DateTime.tryParse(lastSeenRaw)?.toLocal() : null;
+    final presenceHidden = map['presenceHidden'] as bool? ?? false;
+    final groupMembers = ((map['groupMembers'] as List<dynamic>?) ?? [])
+        .map((e) => e.toString())
+        .toList();
+    final lastSeenLabel = isGroup
+        ? (groupMembers.isNotEmpty
+            ? '${groupMembers.length} participants'
+            : 'Group chat')
+        : formatLastSeen(
+            status,
+            lastSeenAt,
+            presenceHidden: presenceHidden,
+          );
+
     return ChatThread(
       id: map['id'] as String,
       name: map['name'] as String? ?? 'Chat',
@@ -165,17 +184,18 @@ class ChatRepository {
       timeLabel: lastMsg?.timeLabel ?? '',
       messages: lastMsg == null ? const [] : [lastMsg],
       unreadCount: (map['unreadCount'] as num?)?.toInt() ?? 0,
-      status: _parsePresence(map['status'] as String?),
+      status: status,
+      lastSeenAt: lastSeenAt,
+      presenceHidden: presenceHidden,
+      lastSeenLabel: lastSeenLabel,
       isPinned: map['isPinned'] as bool? ?? false,
       isMuted: map['isMuted'] as bool? ?? false,
       isArchived: map['isArchived'] as bool? ?? false,
       isLocked: map['isLocked'] as bool? ?? false,
-      isGroup: map['isGroup'] as bool? ?? false,
+      isGroup: isGroup,
       pinnedMessageId: map['pinnedMessageId'] as String?,
       disappearingTimer: map['disappearingTimer'] as String? ?? 'Off',
-      groupMembers: ((map['groupMembers'] as List<dynamic>?) ?? [])
-          .map((e) => e.toString())
-          .toList(),
+      groupMembers: groupMembers,
     );
   }
 

@@ -105,6 +105,39 @@ class ChatsNotifier extends Notifier<List<ChatThread>> {
     );
   }
 
+  /// Applies a live `presence:update` Socket.IO event immediately without
+  /// waiting for a full thread list refetch.
+  void handlePresenceUpdate(Map<String, dynamic> payload) {
+    final userId = payload['id'] as String?;
+    if (userId == null || userId.isEmpty) return;
+
+    final rawStatus = payload['status'] as String?;
+    final status = switch (rawStatus) {
+      'ONLINE' => PresenceStatus.online,
+      'AWAY' => PresenceStatus.away,
+      'BUSY' => PresenceStatus.busy,
+      _ => PresenceStatus.offline,
+    };
+    final hidden = payload['presenceHidden'] as bool? ?? false;
+    final lastSeenRaw = payload['lastSeenAt'] as String?;
+    final lastSeenAt =
+        lastSeenRaw != null ? DateTime.tryParse(lastSeenRaw)?.toLocal() : null;
+    final label = formatLastSeen(status, lastSeenAt, presenceHidden: hidden);
+
+    state = [
+      for (final thread in state)
+        if (!thread.isGroup && thread.peerUserId == userId)
+          thread.copyWith(
+            status: status,
+            lastSeenAt: lastSeenAt ?? thread.lastSeenAt,
+            presenceHidden: hidden,
+            lastSeenLabel: label,
+          )
+        else
+          thread,
+    ];
+  }
+
   /// Applies a live `message:reactions` Socket.IO event.
   void handleSocketMessageReactions(Map<String, dynamic> payload) {
     final threadId = payload['threadId'] as String?;

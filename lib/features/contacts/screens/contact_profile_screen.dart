@@ -59,6 +59,7 @@ class ContactProfileScreen extends ConsumerWidget {
         targetUserId: t.peerUserId,
         isRegistered: true,
         status: t.status ?? PresenceStatus.offline,
+        lastSeen: t.lastSeenLabel,
         phone: t.peerPhone ?? '',
         about: 'Hey there! I am using Candy Messenger.',
       );
@@ -123,6 +124,18 @@ class ContactProfileScreen extends ConsumerWidget {
                     color: palette.onSurfaceVariant,
                   ),
                 ),
+                if (!isBlocked && resolvedContact.lastSeen.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    resolvedContact.lastSeen,
+                    style: context.textTheme.labelSmall?.copyWith(
+                      color: resolvedContact.status == PresenceStatus.online
+                          ? palette.online
+                          : palette.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 6),
                 Text(
                   isBlocked ? 'Blocked' : resolvedContact.about,

@@ -38,9 +38,28 @@ async function resolveTargetUserId(
 
   const contact = await prisma.contact.findFirst({
     where: { id: rawTarget, ownerId: callerId },
-    select: { targetUserId: true },
+    select: { targetUserId: true, phone: true },
   });
   if (contact?.targetUserId) return contact.targetUserId;
+
+  // Fallback: match saved contact's phone against registered users in case
+  // targetUserId wasn't linked when the contact was created.
+  if (contact?.phone) {
+    const cleaned = contact.phone.replace(/[^\d+]/g, '');
+    const digits = cleaned.replace(/\D/g, '');
+    const byPhone = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { phone: cleaned },
+          ...(digits.length >= 10
+            ? [{ phone: { endsWith: digits.slice(-10) } }]
+            : []),
+        ],
+      },
+      select: { id: true },
+    });
+    if (byPhone) return byPhone.id;
+  }
 
   const thread = await prisma.chatThread.findUnique({
     where: { id: rawTarget },
@@ -255,17 +274,33 @@ export function attachChatSocket(
       const callerAvatar = caller?.avatarUrl ?? '';
 
       // Create authoritative CallSession used to verify all subsequent signaling events.
-      await prisma.callSession
-        .create({
-          data: {
+      // Never proceed if session persistence fails, otherwise accept/offer/ICE would be dropped.
+      try {
+        await prisma.callSession.upsert({
+          where: { id: callId },
+          update: {
+            callerId: userId,
+            calleeId: targetUserId,
+            isVideo,
+            status: 'RINGING',
+            endedAt: null,
+          },
+          create: {
             id: callId,
             callerId: userId,
             calleeId: targetUserId,
             isVideo,
             status: 'RINGING',
           },
-        })
-        .catch(() => null);
+        });
+      } catch (err) {
+        console.error('[CallSocket] Failed to create CallSession:', err);
+        socket.emit('call:unavailable', {
+          callId,
+          reason: 'Call service temporarily unavailable',
+        });
+        return;
+      }
 
       const targetRoom = io.sockets.adapter.rooms.get(`user:${targetUserId}`);
       const isOnline = Boolean(targetRoom && targetRoom.size > 0);

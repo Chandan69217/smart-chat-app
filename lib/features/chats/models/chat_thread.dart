@@ -15,7 +15,9 @@ class ChatThread {
     this.senderPrefix,
     this.unreadCount = 0,
     this.status,
-    this.lastSeenLabel = 'last seen recently',
+    this.lastSeenAt,
+    this.presenceHidden = false,
+    this.lastSeenLabel = 'Offline',
     this.isPinned = false,
     this.isMuted = false,
     this.isArchived = false,
@@ -39,6 +41,8 @@ class ChatThread {
   final String? senderPrefix;
   final int unreadCount;
   final PresenceStatus? status;
+  final DateTime? lastSeenAt;
+  final bool presenceHidden;
   final String lastSeenLabel;
   final bool isPinned;
   final bool isMuted;
@@ -58,6 +62,10 @@ class ChatThread {
     String? timeLabel,
     List<ChatMessage>? messages,
     int? unreadCount,
+    PresenceStatus? status,
+    DateTime? lastSeenAt,
+    bool? presenceHidden,
+    String? lastSeenLabel,
     bool? isPinned,
     bool? isMuted,
     bool? isArchived,
@@ -80,8 +88,10 @@ class ChatThread {
       initials: initials,
       senderPrefix: senderPrefix,
       unreadCount: unreadCount ?? this.unreadCount,
-      status: status,
-      lastSeenLabel: lastSeenLabel,
+      status: status ?? this.status,
+      lastSeenAt: lastSeenAt ?? this.lastSeenAt,
+      presenceHidden: presenceHidden ?? this.presenceHidden,
+      lastSeenLabel: lastSeenLabel ?? this.lastSeenLabel,
       isPinned: isPinned ?? this.isPinned,
       isMuted: isMuted ?? this.isMuted,
       isArchived: isArchived ?? this.isArchived,

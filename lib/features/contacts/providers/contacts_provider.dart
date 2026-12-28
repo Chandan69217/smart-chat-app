@@ -247,6 +247,10 @@ class ContactsNotifier extends Notifier<List<Contact>> {
       final isReg = (m['isRegistered'] as bool?) ?? (target != null);
       if (m['isBlocked'] as bool? ?? false) blocked.add(id);
       final status = _parseStatus(target?['status'] as String?);
+      final lastSeenRaw = target?['lastSeenAt'] as String?;
+      final lastSeenAt =
+          lastSeenRaw != null ? DateTime.tryParse(lastSeenRaw)?.toLocal() : null;
+      final presenceHidden = target?['presenceHidden'] as bool? ?? false;
       return Contact(
         id: id,
         name: m['name'] as String? ?? 'Contact',
@@ -256,7 +260,13 @@ class ContactsNotifier extends Notifier<List<Contact>> {
         status: status,
         phone: m['phone'] as String? ?? '',
         about: (target?['bio'] ?? m['about'] ?? '') as String,
-        lastSeen: isReg ? status.label : 'Invite to Candy',
+        lastSeen: isReg
+            ? formatLastSeen(
+                status,
+                lastSeenAt,
+                presenceHidden: presenceHidden,
+              )
+            : 'Invite to Candy',
         isPinned: m['isPinned'] as bool? ?? false,
       );
     }).toList();

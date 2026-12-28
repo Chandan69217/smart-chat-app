@@ -176,7 +176,16 @@ class CallManager extends Notifier<CallState> {
     state = state.copyWith(localStreamReady: ready);
     await _audio.setRoute(route);
 
-    ref.read(socketServiceProvider).emit('call:invite', {
+    final socket = ref.read(socketServiceProvider);
+    final connected = await socket.ensureConnected();
+    if (!connected) {
+      _finishCall(
+        reason: 'Unable to reach call server. Check your internet connection.',
+      );
+      return;
+    }
+
+    socket.emit('call:invite', {
       'to': targetId,
       'callId': callId,
       'isVideo': isVideo,
@@ -251,18 +260,26 @@ class CallManager extends Notifier<CallState> {
     NotificationService.instance.cancel(callId.hashCode & 0x7fffffff);
 
     state = state.copyWith(phase: CallPhase.connecting, clearStatus: true);
+    onNavigate?.call('/call/$peer?video=${state.isVideo}');
+
+    final socket = ref.read(socketServiceProvider);
+    final connected = await socket.ensureConnected();
+    if (!connected) {
+      _finishCall(
+        reason: 'Unable to reach call server. Check your internet connection.',
+      );
+      return;
+    }
 
     final ready = await _webrtc.openLocalMedia(isVideo: state.isVideo);
     state = state.copyWith(localStreamReady: ready);
     await _audio.setRoute(state.audioRoute);
     await _attachPeerConnection(peer, callId);
 
-    ref.read(socketServiceProvider).emit('call:accept', {
+    socket.emit('call:accept', {
       'to': peer,
       'callId': callId,
     });
-
-    onNavigate?.call('/call/$peer?video=${state.isVideo}');
   }
 
   void rejectIncomingCall() {
